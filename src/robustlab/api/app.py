@@ -23,7 +23,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field
 
 from robustlab import __version__
-from robustlab.api.jobs import BusyError, JobManager, Worker
+from robustlab.api.jobs import BusyError, JobManager, ReplayQueueFull, Worker
 from robustlab.api.presets import (
     DISCOVERY_COMPARISON_DIR,
     HIDDEN_PHASE_DIR,
@@ -36,6 +36,7 @@ from robustlab.api.presets import (
 from robustlab.experiments.suite import load_suite_config, run_trial
 from robustlab.experiments.trace import read_run, trajectory_dict
 from robustlab.experiments.walk import EpisodeRunner, WalkCriteria
+from robustlab.gate.controllers import ControllerError
 from robustlab.replay import model_payload, replay_payload
 
 
@@ -48,6 +49,11 @@ class ServerSettings:
     discovery_timeout_s: float = 120.0
     hardening_wall_clock_s: float = 60.0
     hardening_workers: int = 0  # 0 = automatic (cpu_count - 2, at most 8)
+    # Public deployment bounds (docs/deployment.md)
+    trust_proxy: bool = False  # take the client from X-Forwarded-For (only behind a known proxy)
+    job_starts_per_client: int = 12  # expensive job starts per client per 10 minutes
+    job_starts_total: int = 60  # all clients, per 10 minutes
+    replay_queue: int = 8  # replays waiting for the replay worker before 503
 
     @classmethod
     def from_env(cls) -> ServerSettings:
@@ -62,12 +68,24 @@ class ServerSettings:
             discovery_timeout_s=float(os.environ.get("ROBUSTLAB_DISCOVERY_TIMEOUT_S", "120")),
             hardening_wall_clock_s=float(os.environ.get("ROBUSTLAB_HARDENING_WALL_S", "60")),
             hardening_workers=int(os.environ.get("ROBUSTLAB_HARDENING_WORKERS", "0")),
+            trust_proxy=os.environ.get("ROBUSTLAB_TRUST_PROXY", "0") == "1",
+            job_starts_per_client=int(os.environ.get("ROBUSTLAB_JOB_STARTS_PER_CLIENT", "12")),
+            job_starts_total=int(os.environ.get("ROBUSTLAB_JOB_STARTS_TOTAL", "60")),
+            replay_queue=int(os.environ.get("ROBUSTLAB_REPLAY_QUEUE", "8")),
         )
+
+
+CONTROLLER = Field(
+    default=None,
+    pattern=r"^v\d{1,3}-[A-Za-z0-9._-]{1,48}$",
+    description="policy registry version; default: the frozen baseline v0",
+)
 
 
 class LiveRunRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     seed: int | None = Field(default=None, ge=0, lt=2**64)
+    controller: str | None = CONTROLLER
 
 
 class DiscoveryRequest(BaseModel):
@@ -76,6 +94,7 @@ class DiscoveryRequest(BaseModel):
     budget: int = Field(default=64, ge=8, le=256, multiple_of=8)
     seed: int | None = Field(default=None, ge=0, lt=2**63)
     shrink_budget: int = Field(default=32, ge=0, le=128)
+    controller: str | None = CONTROLLER
 
 
 def _episode_outcome(summary: dict) -> dict:
@@ -103,6 +122,7 @@ class ScenarioRunBody(BaseModel):
     method: Literal["stratified", "grid"] = "stratified"
     seed: int | None = Field(default=None, ge=0, lt=2**63)
     compile_id: str | None = Field(default=None, pattern=r"^cp-\d{8}T\d{6}Z-[0-9a-f]{8}$")
+    controller: str | None = CONTROLLER
 
 
 class HardeningRequest(BaseModel):
@@ -130,6 +150,7 @@ def create_app(settings: ServerSettings | None = None, compiler=None) -> FastAPI
         settings.live_suite,
         live.meta,
         discovery_timeout_s=settings.discovery_timeout_s,
+        replay_queue=settings.replay_queue,
     )
     model_cache: dict[str, dict] = {}
 
@@ -142,6 +163,30 @@ def create_app(settings: ServerSettings | None = None, compiler=None) -> FastAPI
     app.add_middleware(GZipMiddleware, minimum_size=1000)
     app.state.jobs = jobs
     app.state.settings = settings
+
+    from robustlab.llm.openrouter import RateLimiter
+
+    starts = RateLimiter(per_client=settings.job_starts_per_client,
+                         total=settings.job_starts_total, window_s=600.0)  # fmt: skip
+
+    def client_id(request: Request) -> str:
+        if settings.trust_proxy:
+            forwarded = request.headers.get("x-forwarded-for", "")
+            if forwarded.strip():
+                return forwarded.split(",")[0].strip()[:64]
+        return request.client.host if request.client else "unknown"
+
+    def allow_start(request: Request) -> None:
+        """Bound expensive job starts per client and overall (429 with Retry-After)."""
+        wait_s = starts.check(client_id(request))
+        if wait_s is not None:
+            raise HTTPException(429, f"too many runs started; try again in {wait_s:.0f} s",
+                                headers={"Retry-After": str(max(1, round(wait_s)))})  # fmt: skip
+
+    @app.exception_handler(ReplayQueueFull)
+    async def replay_queue_full(_request: Request, exc: ReplayQueueFull):
+        return JSONResponse(status_code=503, headers={"Retry-After": "2"},
+                            content={"detail": f"the replay worker is busy ({exc}); retry shortly"})  # fmt: skip
 
     @app.exception_handler(PresetError)
     async def preset_error(_request: Request, exc: PresetError):
@@ -216,7 +261,11 @@ def create_app(settings: ServerSettings | None = None, compiler=None) -> FastAPI
                 trial["push"],
                 source="re-simulated",
                 verification=verification,
-                extra={"start_substep": start_substep, "start_s": trial["start_s"]},
+                extra={
+                    "start_substep": start_substep,
+                    "start_s": trial["start_s"],
+                    "controller": {"version": "v0-baseline"},
+                },
             )
 
         return await wait(jobs.replay(("hidden-phase", start_substep), compute))
@@ -245,11 +294,15 @@ def create_app(settings: ServerSettings | None = None, compiler=None) -> FastAPI
         }
 
     @app.post("/api/presets/live-stress/runs", status_code=202)
-    async def start_live_run(body: LiveRunRequest | None = None):
+    async def start_live_run(request: Request, body: LiveRunRequest | None = None):
+        allow_start(request)
+        body = body or LiveRunRequest()
         try:
-            job = jobs.start_live_run(None if body is None else body.seed)
+            job = jobs.start_live_run(body.seed, body.controller)
         except BusyError as exc:
             raise HTTPException(409, str(exc)) from exc
+        except ControllerError as exc:
+            raise HTTPException(422, str(exc)) from exc
         return {"run_id": job.run_id, "seed": job.seed, "total": job.total, "status": job.status}
 
     @app.get("/api/runs/{run_id}")
@@ -286,7 +339,12 @@ def create_app(settings: ServerSettings | None = None, compiler=None) -> FastAPI
                 (loaded["attacked"], _episode_outcome(record["attacked"])),
                 record["push"],
                 source="recorded",
-                extra={"run_id": run_id, "trial": trial, "start_s": record["start_s"]},
+                extra={
+                    "run_id": run_id,
+                    "trial": trial,
+                    "start_s": record["start_s"],
+                    "controller": {"version": status.get("controller") or "v0-baseline"},
+                },
             )
 
         return await wait(jobs.replay((run_id, trial), compute))
@@ -327,14 +385,16 @@ def create_app(settings: ServerSettings | None = None, compiler=None) -> FastAPI
         }
 
     @app.post("/api/discovery/runs", status_code=202)
-    async def start_discovery(body: DiscoveryRequest):
+    async def start_discovery(body: DiscoveryRequest, request: Request):
+        allow_start(request)
         from robustlab.search.engine import SearchConfigError
 
         try:
-            job = jobs.start_discovery(body.algorithm, body.budget, body.seed, body.shrink_budget)
+            job = jobs.start_discovery(body.algorithm, body.budget, body.seed, body.shrink_budget,
+                                       body.controller)  # fmt: skip
         except BusyError as exc:
             raise HTTPException(409, str(exc)) from exc
-        except SearchConfigError as exc:
+        except (SearchConfigError, ControllerError) as exc:
             raise HTTPException(422, str(exc)) from exc
         return {"run_id": job.run_id, "request": job.request, "status": job.status}
 
@@ -371,12 +431,18 @@ def create_app(settings: ServerSettings | None = None, compiler=None) -> FastAPI
         candidate = Candidate(c["force_n"], c["direction_deg"], c["start_substep"],
                               c["duration_substeps"])  # fmt: skip
         recorded_digest = source["digest"]
+        try:  # re-simulate with the controller the run used
+            ctrl = jobs.controller(
+                (record.get("request") or {}).get("controller", {}).get("version")
+            )
+        except ControllerError as exc:
+            raise HTTPException(404, f"cannot replay: {exc}") from exc
 
         def compute(worker: Worker) -> dict:
-            evaluator = worker.cache.get("evaluator")
+            evaluator = worker.cache.get(f"evaluator:{ctrl.version}")
             if evaluator is None:
-                evaluator = worker.cache["evaluator"] = PhysicsEvaluator(
-                    worker.stack("fall-contact")
+                evaluator = worker.cache[f"evaluator:{ctrl.version}"] = PhysicsEvaluator(
+                    worker.stack("fall-contact", ctrl)
                 )
             trial, (nominal, _), (attacked, _) = evaluator.paired_trial(candidate)
             match = trial["attacked"]["digest"] == recorded_digest
@@ -402,7 +468,8 @@ def create_app(settings: ServerSettings | None = None, compiler=None) -> FastAPI
                 source="re-simulated",
                 verification=verification,
                 extra={"run_id": run_id, "which": which, "candidate": source["candidate"],
-                       "stance_at_start": trial["stance_at_start"], "start_s": trial["start_s"]},
+                       "stance_at_start": trial["stance_at_start"], "start_s": trial["start_s"],
+                       "controller": ctrl.info()},
             )  # fmt: skip
 
         return await wait(jobs.replay(("discovery", run_id, which), compute))
@@ -437,7 +504,7 @@ def create_app(settings: ServerSettings | None = None, compiler=None) -> FastAPI
     async def scenarios_compile(body: CompileBody, request: Request):
         from robustlab.llm.openrouter import CompileError
 
-        client = request.client.host if request.client else "unknown"
+        client = client_id(request)
         try:
             result = await asyncio.to_thread(scenarios.compile, body.prompt, client)
         except CompileError as exc:
@@ -453,7 +520,8 @@ def create_app(settings: ServerSettings | None = None, compiler=None) -> FastAPI
         return result
 
     @app.post("/api/scenarios/runs", status_code=202)
-    async def scenarios_start(body: ScenarioRunBody):
+    async def scenarios_start(body: ScenarioRunBody, request: Request):
+        allow_start(request)
         from robustlab.api.jobs import ScenarioRunError
         from robustlab.experiments.suite import SuiteConfigError
         from robustlab.scenarios.schema import ScenarioError, validate
@@ -472,10 +540,11 @@ def create_app(settings: ServerSettings | None = None, compiler=None) -> FastAPI
                 seed=body.seed,
                 method=body.method,
                 origin=origin,
+                controller=body.controller,
             )
         except BusyError as exc:
             raise HTTPException(409, str(exc)) from exc
-        except (ScenarioRunError, SuiteConfigError) as exc:
+        except (ScenarioRunError, SuiteConfigError, ControllerError) as exc:
             raise HTTPException(422, str(exc)) from exc
         return {"run_id": job.run_id, "request": job.request, "status": job.status}
 
@@ -498,7 +567,8 @@ def create_app(settings: ServerSettings | None = None, compiler=None) -> FastAPI
         if status is None or status.get("status") != "done":
             raise HTTPException(404, "unknown or unfinished scenario run")
         try:
-            plan = scenarios.replay_plan(jobs.scenario_path(run_id), status["result"], trial, ghost)
+            plan = scenarios.replay_plan(jobs.scenario_path(run_id), status["result"], trial, ghost,
+                                         controller=status["request"].get("controller"))  # fmt: skip
         except LookupError as exc:
             raise HTTPException(404, str(exc)) from exc
         return await wait(
@@ -523,7 +593,8 @@ def create_app(settings: ServerSettings | None = None, compiler=None) -> FastAPI
         return hardening.config()
 
     @app.post("/api/hardening/runs", status_code=202)
-    async def start_hardening(body: HardeningRequest | None = None):
+    async def start_hardening(request: Request, body: HardeningRequest | None = None):
+        allow_start(request)
         import secrets as _secrets
 
         body = body or HardeningRequest()
@@ -571,6 +642,25 @@ def create_app(settings: ServerSettings | None = None, compiler=None) -> FastAPI
         except LookupError as exc:
             raise HTTPException(404, str(exc)) from exc
         return await wait(jobs.replay(("hardening", run_id, episode, ghost), compute))
+
+    # ------------------------------------------------------------------ controllers (release)
+
+    @app.get("/api/controllers")
+    async def controllers_info():
+        """Registry versions selectable for new experiments (read-only)."""
+        out = []
+        for version, c in jobs.controllers.items():
+            status = gate.status_for(c.candidate_id) if c.candidate_id else None
+            out.append({**c.info(), "gate_status": status,
+                        "active": version == gate.view["registry"]["active"]})  # fmt: skip
+        return {
+            "default": "v0-baseline",
+            "controllers": out,
+            "caveat": gate.caveat(),
+            "semantics": "New Stress test, Discover failure and Design scenario runs use the "
+            "selected version for every robot in the run. Precomputed presets and earlier runs "
+            "were made with the frozen baseline v0 and are not re-labelled.",
+        }
 
     # ------------------------------------------------------------------ regression gate (M7)
 

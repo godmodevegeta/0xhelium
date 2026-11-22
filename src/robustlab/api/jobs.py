@@ -26,6 +26,7 @@ from robustlab.experiments.stack import Stack, load_stack
 from robustlab.experiments.suite import SuiteConfig, load_suite_config, read_report, run_suite
 from robustlab.experiments.trace import _atomic_write_json
 from robustlab.experiments.walk import work_done
+from robustlab.gate.controllers import Controller, load_controllers, resolve
 
 RUN_ID = re.compile(r"^ls-\d{8}T\d{6}Z-\d{1,20}$")
 DISCOVERY_ID = re.compile(r"^ds-\d{8}T\d{6}Z-(random|cmaes)-\d{1,20}$")
@@ -36,6 +37,10 @@ LIVE_SUBDIR = "live-stress"
 DISCOVERY_SUBDIR = "discovery"
 SCENARIO_SUBDIR = "scenarios"
 SCENARIO_MAX_TRIALS = 32  # trajectories are saved (and replayable) up to this many trials
+
+
+class ReplayQueueFull(Exception):
+    """Too many replays are waiting for the single replay worker (reported as 503)."""
 
 
 class BusyError(Exception):
@@ -54,12 +59,20 @@ class Worker:
         self.root = root
         self.policy = policy
         self._stacks: dict[str, Stack] = {}
+        self._variants: dict[tuple[str, str], Stack] = {}
         self.cache: dict[str, Any] = {}  # per-thread helpers (e.g. a PhysicsEvaluator)
 
-    def stack(self, scene: str) -> Stack:  # call only from the worker thread
+    def stack(self, scene: str, controller: Controller | None = None) -> Stack:
+        """The scene's Stack running `controller` (None = frozen baseline). Worker thread only."""
         if scene not in self._stacks:
             self._stacks[scene] = load_stack(self.root, Path(self.policy), scene)
-        return self._stacks[scene]
+        base = self._stacks[scene]
+        if controller is None or controller.is_baseline:
+            return base
+        key = (scene, controller.version)
+        if key not in self._variants:
+            self._variants[key] = controller.apply(base)
+        return self._variants[key]
 
     def submit(self, fn: Callable[[Worker], Any]) -> Future:
         return self.executor.submit(fn, self)
@@ -132,8 +145,11 @@ class JobManager:
         live_suite: Path,
         live_preset_meta: dict,
         discovery_timeout_s: float = 120.0,
+        replay_queue: int = 8,
     ) -> None:
         self.root = Path(root)
+        self.replay_queue = replay_queue
+        self._replays_pending = 0
         self.runs_dir = Path(runs_dir) / LIVE_SUBDIR
         self.live_suite = Path(live_suite)
         self.live_config: SuiteConfig = load_suite_config(self.live_suite)
@@ -150,6 +166,19 @@ class JobManager:
         self.hardening_dir = Path(runs_dir) / HARDENING_SUBDIR
         self._lock = threading.Lock()
         self._replay_cache: OrderedDict[tuple, dict] = OrderedDict()
+        self.controllers = load_controllers(self.root)
+
+    def public_error(self, exc: BaseException) -> str:
+        """Error text for clients: no server paths (the traceback stays in the run directory)."""
+        text = f"{type(exc).__name__}: {exc}"
+        for path in sorted({str(self.root), str(self.runs_dir.parent), str(Path.home())},
+                           key=len, reverse=True):  # fmt: skip
+            text = text.replace(path, "…")
+        return text[:500]
+
+    def controller(self, version: str | None) -> Controller:
+        """Registry controller for a new experiment (raises ControllerError, a ValueError)."""
+        return resolve(self.controllers, version)
 
     def _busy(self) -> bool:
         """One expensive job (live run, discovery or scenario run) at a time per server."""
@@ -163,7 +192,8 @@ class JobManager:
 
     # ------------------------------------------------------------------ live runs
 
-    def start_live_run(self, seed: int | None) -> Job:
+    def start_live_run(self, seed: int | None, controller: str | None = None) -> Job:
+        ctrl = self.controller(controller)
         with self._lock:
             if self._busy():
                 raise BusyError("an experiment or discovery is already running")
@@ -190,15 +220,16 @@ class JobManager:
                 else str(self.live_suite),
                 "seed": seed,
                 "seed_source": seed_source,
+                "controller": ctrl.info(),
                 "requested_utc": _utc(),
-                "reproduce": self.reproduce_command(seed),
+                "reproduce": self.reproduce_command(seed) + _controller_flag(ctrl),
             },
         )
 
         def work(worker: Worker) -> None:
             job.status, job.started_utc = "running", _utc()
             try:
-                stack = worker.stack(config.scene)
+                stack = worker.stack(config.scene, ctrl)
 
                 def progress(i: int, trial: dict) -> None:
                     job.completed = i + 1
@@ -207,7 +238,7 @@ class JobManager:
                 run_suite(config, stack, run_dir, save_trajectories=True, on_trial=progress)
                 job.status = "done"
             except Exception as exc:  # noqa: BLE001 - reported to the client, never swallowed
-                job.status, job.error = "failed", f"{type(exc).__name__}: {exc}"
+                job.status, job.error = "failed", self.public_error(exc)
                 (run_dir / "error.txt").write_text(traceback.format_exc())
             finally:
                 job.finished_utc = _utc()
@@ -240,6 +271,7 @@ class JobManager:
         request = _read_json(path / "request.json") or {}
         status: dict[str, Any] = {"run_id": run_id, "seed": request.get("seed"),
                                   "seed_source": request.get("seed_source"),
+                                  "controller": _version(request),
                                   "requested_utc": request.get("requested_utc"),
                                   "reproduce": request.get("reproduce")}  # fmt: skip
         if (path / "experiment.json").exists() and (job is None or job.status == "done"):
@@ -261,7 +293,7 @@ class JobManager:
         for run_id in ids[:limit]:
             path = self.runs_dir / run_id
             request = _read_json(path / "request.json") or {}
-            entry = {"run_id": run_id, "seed": request.get("seed"),
+            entry = {"run_id": run_id, "seed": request.get("seed"), "controller": _version(request),
                      "requested_utc": request.get("requested_utc")}  # fmt: skip
             report = _read_json(path / "experiment.json")
             if report:
@@ -278,10 +310,12 @@ class JobManager:
     # ------------------------------------------------------------------ discovery
 
     def start_discovery(
-        self, algorithm: str, budget: int, seed: int | None, shrink_budget: int
-    ) -> DiscoveryJob:
+        self, algorithm: str, budget: int, seed: int | None, shrink_budget: int,
+        controller: str | None = None,
+    ) -> DiscoveryJob:  # fmt: skip
         from robustlab.search.engine import SearchConfig  # raises SearchConfigError on bad input
 
+        ctrl = self.controller(controller)
         seed_source = "supplied" if seed is not None else "drawn"
         if seed is None:
             seed = secrets.randbelow(2**32)
@@ -302,11 +336,13 @@ class JobManager:
                 "seed_source": seed_source,
                 "shrink_budget": shrink_budget,
                 "timeout_s": self.discovery_timeout_s,
+                "controller": ctrl.info(),
                 "requested_utc": _utc(),
                 "reproduce": (
                     f"uv run robustlab discover --algorithm {algorithm} --budget {budget} "
                     f"--seed {seed} --shrink-budget {shrink_budget} "
                     f"--timeout {self.discovery_timeout_s:g} --out runs/m4/reproduce-{run_id}"
+                    + _controller_flag(ctrl)
                 ),
             }
             job = DiscoveryJob(run_id=run_id, request=request)
@@ -321,7 +357,7 @@ class JobManager:
 
             job.status, job.started_utc = "running", _utc()
             try:
-                stack = worker.stack("fall-contact")
+                stack = worker.stack("fall-contact", ctrl)
 
                 def stage(name: str) -> None:
                     job.stage = name
@@ -338,7 +374,7 @@ class JobManager:
                 write_discovery(run_dir, record)
                 job.status, job.stage = "done", "finished"
             except Exception as exc:  # noqa: BLE001 - reported to the client
-                job.status, job.error = "failed", f"{type(exc).__name__}: {exc}"
+                job.status, job.error = "failed", self.public_error(exc)
                 (run_dir / "error.txt").write_text(traceback.format_exc())
             finally:
                 job.finished_utc = _utc()
@@ -400,6 +436,7 @@ class JobManager:
             request = _read_json(path / "request.json") or {}
             entry = {k: request.get(k) for k in ("algorithm", "budget", "seed", "requested_utc")}
             entry["run_id"] = run_id
+            entry["controller"] = _version(request)
             record = _read_json(path / "discovery.json")
             if record:
                 final = record.get("final")
@@ -428,6 +465,7 @@ class JobManager:
         seed: int | None = None,
         method: str = "stratified",
         origin: dict | None = None,
+        controller: str | None = None,
     ) -> ScenarioJob:
         """Queue a validated fixed scenario: `single` (one deterministic paired run) or `suite`
         (push start varied over `trials`). Raises ScenarioRunError / SuiteConfigError on bad
@@ -439,6 +477,7 @@ class JobManager:
         )
 
         scenario = validated.scenario
+        ctrl = self.controller(controller)
         seed_source = None
         if mode == "suite":
             if scenario.push is None:
@@ -477,6 +516,7 @@ class JobManager:
                     f" --suite --trials {trials} --interval {interval_s[0]:g},{interval_s[1]:g}"
                     f" --method {method} --seed {seed}"
                 )
+            reproduce += _controller_flag(ctrl)
             request = {
                 "schema_version": 1,
                 "run_id": run_id,
@@ -485,6 +525,7 @@ class JobManager:
                 "scenario_sha256": scenario.sha256(),
                 "adjustments": validated.adjustments,
                 "origin": origin or {"kind": "manual"},
+                "controller": ctrl.info(),
                 "suite": None
                 if mode == "single"
                 else {
@@ -507,7 +548,7 @@ class JobManager:
         def work(worker: Worker) -> None:
             job.status, job.started_utc = "running", _utc()
             try:
-                stack = worker.stack(scenario.scene)
+                stack = worker.stack(scenario.scene, ctrl)
                 if mode == "single":
                     run_single(scenario, stack, run_dir, adjustments=validated.adjustments)
                     job.completed = 1
@@ -523,7 +564,7 @@ class JobManager:
                                        on_trial=progress)  # fmt: skip
                 job.status = "done"
             except Exception as exc:  # noqa: BLE001 - reported to the client
-                job.status, job.error = "failed", f"{type(exc).__name__}: {exc}"
+                job.status, job.error = "failed", self.public_error(exc)
                 (run_dir / "error.txt").write_text(traceback.format_exc())
             finally:
                 job.finished_utc = _utc()
@@ -568,6 +609,7 @@ class JobManager:
             entry = {"run_id": run_id, "mode": request.get("mode"),
                      "name": (request.get("scenario") or {}).get("name"),
                      "origin": (request.get("origin") or {}).get("kind"),
+                     "controller": _version(request),
                      "requested_utc": request.get("requested_utc")}  # fmt: skip
             result = _read_json(path / "scenario_result.json")
             if result is None:
@@ -640,7 +682,7 @@ class JobManager:
                 write_candidate(run_dir, record)
                 job.status, job.stage = "done", "finished"
             except Exception as exc:  # noqa: BLE001 - reported to the client
-                job.status, job.error = "failed", f"{type(exc).__name__}: {exc}"
+                job.status, job.error = "failed", self.public_error(exc)
                 (run_dir / "error.txt").write_text(traceback.format_exc())
             finally:
                 job.finished_utc = _utc()
@@ -721,12 +763,19 @@ class JobManager:
                 done: Future = Future()
                 done.set_result({**cached, "compute": {**cached["compute"], "cached": True}})
                 return done
+            if self._replays_pending >= self.replay_queue:
+                raise ReplayQueueFull(f"{self._replays_pending} replays are already queued")
+            self._replays_pending += 1
 
         def run(worker: Worker) -> dict:
-            before = work_done()
-            started = time.perf_counter()
-            result = compute(worker)
-            wall_s = time.perf_counter() - started
+            try:
+                before = work_done()
+                started = time.perf_counter()
+                result = compute(worker)
+                wall_s = time.perf_counter() - started
+            finally:
+                with self._lock:
+                    self._replays_pending -= 1
             episodes, ticks, steps = (b - a for a, b in zip(before, work_done(), strict=True))
             # Measured work for this replay: what the server simulated to produce it.
             result["compute"] = {"episodes": episodes, "control_ticks": ticks,
@@ -751,3 +800,12 @@ def _read_json(path: Path) -> dict | None:
         return json.loads(path.read_text())
     except (OSError, json.JSONDecodeError):
         return None
+
+
+def _version(request: dict) -> str:
+    """Controller of a stored run; runs from before the registry all used the frozen baseline."""
+    return (request.get("controller") or {}).get("version") or "v0-baseline"
+
+
+def _controller_flag(ctrl: Controller) -> str:
+    return "" if ctrl.is_baseline else f" --controller {ctrl.version}"

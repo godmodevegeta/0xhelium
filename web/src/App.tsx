@@ -1,7 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   api,
+  BASELINE_VERSION,
   COLORS,
+  controllerName,
+  type ControllersInfo,
   gateApi,
   hardeningApi,
   type DiscoveryInfo,
@@ -19,7 +22,7 @@ import { LiveStress } from "./components/LiveStress";
 import { ReplayStage } from "./components/ReplayStage";
 import { Results } from "./components/Results";
 import { ScenarioDesigner } from "./components/ScenarioDesigner";
-import { JobContext, ModeContext } from "./components/Workspace";
+import { ControllerContext, JobContext, ModeContext } from "./components/Workspace";
 import { directionWord, evidenceText, outcomeText, robotNames, sourceInfo } from "./replayInfo";
 
 type Tab = "designer" | "live" | "discovery" | "hardening" | "results";
@@ -50,6 +53,11 @@ export function App() {
   const [designer, setDesigner] = useState<ScenarioConfig | null>(null);
   const [hardening, setHardening] = useState<HardeningInfo | null>(null);
   const [gate, setGate] = useState<GateInfo | null>(null);
+  const [controllers, setControllers] = useState<ControllersInfo | null>(null);
+  const [controller, setController] = useState<string>(() => {
+    const v = params.get("controller");
+    return v && /^v\d{1,3}-[A-Za-z0-9._-]{1,48}$/.test(v) ? v : BASELINE_VERSION;
+  });
   const [replay, setReplay] = useState<Current | null>(null);
   const [loadingKey, setLoadingKey] = useState<string | null>(null);
   const [loadingTitle, setLoadingTitle] = useState<string | null>(null);
@@ -137,6 +145,12 @@ export function App() {
     refreshDesigner();
     refreshHardening();
     gateApi.info().then(setGate).catch((e) => setError(String(e)));
+    api.controllers()
+      .then((c) => {
+        setControllers(c);
+        setController((cur) => (c.controllers.some((x) => x.version === cur) ? cur : c.default));
+      })
+      .catch((e) => setError(String(e)));
     api.model().then(setModel).catch((e) => setError(String(e)));
     // Deep links: ?replay=<start substep> (recorded sweep), ?scenario_replay=<run>:<trial>:<ghost>,
     // ?frame=<n> (initial frame). Mode components handle ?run=, ?hrun=, ?hreplay=, &dreplay=.
@@ -165,7 +179,16 @@ export function App() {
     window.history.replaceState(null, "", url);
   };
 
+  const selectController = useCallback((version: string) => {
+    setController(version);
+    const url = new URL(window.location.href);
+    if (version === BASELINE_VERSION) url.searchParams.delete("controller");
+    else url.searchParams.set("controller", version);
+    window.history.replaceState(null, "", url);
+  }, []);
+
   return (
+    <ControllerContext.Provider value={{ info: controllers, selected: controller, select: selectController }}>
     <JobContext.Provider value={reportJob}>
       <div className="shell">
         <header className="topbar">
@@ -241,6 +264,7 @@ export function App() {
         </footer>
       </div>
     </JobContext.Provider>
+    </ControllerContext.Provider>
   );
 }
 
@@ -257,6 +281,7 @@ function SummaryStrip({ current }: { current: Current }) {
       <span className="item"><span className="dot" style={{ background: COLORS[main.outcome] }} />{names.main}: <strong>{outcomeText(main)}</strong></span>
       <span className="item"><span className="dot" style={{ background: COLORS[ghost.outcome] }} />{names.ghost}: <strong>{outcomeText(ghost)}</strong></span>
       <span className="item">{src.text}</span>
+      {r.controller && <span className="item">controller: <strong>{controllerName(r.controller.version)}</strong></span>}
       {evidenceText(r) && <span className="item">{evidenceText(r)}</span>}
       <span className="spacer" />
       <a href="#evidence" className="small">Evidence ↓</a>

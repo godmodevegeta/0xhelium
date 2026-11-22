@@ -41,6 +41,8 @@ class Stack:
     load_s: float
     lock: dict
     provenance: dict
+    # Registry controller when `actor` is not the frozen policy (gate.controllers); None = v0.
+    controller: dict | None = None
 
     @property
     def model(self) -> mujoco.MjModel:
@@ -54,6 +56,8 @@ class Stack:
             "run_id": self.policy.run_id,
             "env_name": self.policy.env_name,
             "trained_with": self.policy.versions,
+            # Only present for a non-baseline controller, so v0 records are unchanged.
+            **({} if self.controller is None else {"controller": self.controller}),
         }
 
     @property

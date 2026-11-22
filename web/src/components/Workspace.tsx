@@ -2,6 +2,7 @@
 // its detailed reports into the evidence section through <Details>, so a mode keeps one component
 // (and one state) while the 3D stage stays shared and mounted.
 import { createContext, useContext, useEffect, type ReactNode } from "react";
+import { BASELINE_VERSION, controllerShort, type ControllersInfo } from "../api";
 import { createPortal } from "react-dom";
 
 interface ModeSlot {
@@ -80,3 +81,36 @@ export const Panel = ({ eyebrow, title, children }: { eyebrow: string; title: st
     {children}
   </div>
 );
+
+// Controller for new experiments, shared by Stress test, Discover failure and Design scenario.
+export interface ControllerChoice {
+  info: ControllersInfo | null;
+  selected: string;
+  select: (version: string) => void;
+}
+export const ControllerContext = createContext<ControllerChoice>({ info: null, selected: BASELINE_VERSION, select: () => {} });
+export function useController(): string {
+  return useContext(ControllerContext).selected;
+}
+
+export function ControllerPicker({ disabled }: { disabled?: boolean }) {
+  const { info, selected, select } = useContext(ControllerContext);
+  if (!info) return null;
+  const caveat = info.caveat && selected === info.caveat.version ? info.caveat : null;
+  return (
+    <div className="controller-picker">
+      <div className="row wrap">
+        <span className="group-label" id="controller-label" title={info.semantics}>Controller for new runs</span>
+        <div className="segmented" role="group" aria-labelledby="controller-label">
+          {info.controllers.map((c) => (
+            <button key={c.version} aria-pressed={selected === c.version} disabled={disabled} onClick={() => select(c.version)}
+              title={c.version === BASELINE_VERSION ? "frozen go1-walk-s0, no reflex; all presets and earlier runs used it" : `${c.version}: frozen go1-walk-s0 + reflex, ${c.gate_status?.label ?? "registry version"}`}>
+              {controllerShort(c.version)}
+            </button>
+          ))}
+        </div>
+      </div>
+      {caveat && <span className="xsmall warn-text">{caveat.text}</span>}
+    </div>
+  );
+}

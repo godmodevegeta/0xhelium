@@ -8,6 +8,7 @@ import {
   gateApi,
   hardeningApi,
   pct,
+  shortVersion,
   type CompactTrial,
   type DiscoveryInfo,
   type GateInfo,
@@ -214,9 +215,9 @@ function RecentRuns({ live, discovery, designer, hardening, onLive, onDiscovery,
   onCandidate: (key: string, id: string, episode: string) => void; busy: boolean;
 }) {
   const rows: { kind: string; id: string; when: string; text: string; replay?: () => void }[] = [];
-  live?.runs.forEach((r) => rows.push({ kind: "Stress test", id: r.run_id, when: r.requested_utc, text: r.status === "done" ? `${r.physical_falls}/${r.valid_trials} fell` : r.status, replay: r.status === "done" ? () => onLive(r.run_id, 0) : undefined }));
-  discovery?.runs.forEach((r) => rows.push({ kind: "Discovery", id: r.run_id, when: r.run_id.slice(3, 19), text: r.status !== "done" ? r.status : r.found_failure ? `${fmt(r.final_impulse_ns, 2)} N·s (${r.final_source})` : `no failure (${r.stop_reason})`, replay: r.status === "done" && r.found_failure ? () => onDiscovery(r.run_id, "final") : undefined }));
-  designer?.runs.forEach((r) => rows.push({ kind: "Scenario", id: r.run_id, when: r.requested_utc, text: r.status !== "done" ? r.status : r.mode === "single" ? `${r.name}: ${r.outcome}` : `${r.name}: ${r.physical_falls}/${r.valid_trials} fell`, replay: r.status === "done" ? () => onScenario(r.run_id, 0, "primary", `Scenario ${r.name}`) : undefined }));
+  live?.runs.forEach((r) => rows.push({ kind: "Stress test", id: r.run_id, when: r.requested_utc, text: `${shortVersion(r.controller)} · ${r.status === "done" ? `${r.physical_falls}/${r.valid_trials} fell` : r.status}`, replay: r.status === "done" ? () => onLive(r.run_id, 0) : undefined }));
+  discovery?.runs.forEach((r) => rows.push({ kind: "Discovery", id: r.run_id, when: r.run_id.slice(3, 19), text: `${shortVersion(r.controller)} · ${r.status !== "done" ? r.status : r.found_failure ? `${fmt(r.final_impulse_ns, 2)} N·s (${r.final_source})` : `no failure (${r.stop_reason})`}`, replay: r.status === "done" && r.found_failure ? () => onDiscovery(r.run_id, "final") : undefined }));
+  designer?.runs.forEach((r) => rows.push({ kind: "Scenario", id: r.run_id, when: r.requested_utc, text: `${shortVersion(r.controller)} · ${r.status !== "done" ? r.status : r.mode === "single" ? `${r.name}: ${r.outcome}` : `${r.name}: ${r.physical_falls}/${r.valid_trials} fell`}`, replay: r.status === "done" ? () => onScenario(r.run_id, 0, "primary", `Scenario ${r.name}`) : undefined }));
   hardening?.runs.forEach((r) => rows.push({ kind: "Hardening", id: r.run_id, when: r.requested_utc, text: r.status !== "done" ? r.status : `candidate ${r.candidate_id} · train ${r.train?.attack_survived}/${r.train?.attacks}, validation ${r.validation?.attack_survived}/${r.validation?.attacks}`, replay: r.status === "done" && r.candidate_id ? () => onCandidate(r.run_id, r.candidate_id!, r.focus ?? "m2-100N-500") : undefined }));
   if (!rows.length) return <p className="muted small">No runs on this server yet.</p>;
   return (

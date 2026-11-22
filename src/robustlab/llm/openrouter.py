@@ -86,12 +86,17 @@ class OpenRouterCompiler:
     max_tokens: int = MAX_TOKENS
     transport: httpx.BaseTransport | None = None  # injected in tests
     limiter: RateLimiter | None = None
+    daily_limiter: RateLimiter | None = None  # spend bound for a public deployment
 
     @classmethod
     def from_env(cls, **kwargs) -> OpenRouterCompiler:
         key = os.environ.get("OPENROUTER_API_KEY") or None
         model = os.environ.get("OPENROUTER_MODEL") or DEFAULT_MODEL
-        return cls(api_key=key, model=model, limiter=kwargs.pop("limiter", RateLimiter()), **kwargs)
+        daily = RateLimiter(per_client=int(os.environ.get("ROBUSTLAB_LLM_DAILY_PER_CLIENT", "40")),
+                            total=int(os.environ.get("ROBUSTLAB_LLM_DAILY_TOTAL", "400")),
+                            window_s=86400.0)  # fmt: skip
+        return cls(api_key=key, model=model, limiter=kwargs.pop("limiter", RateLimiter()),
+                   daily_limiter=kwargs.pop("daily_limiter", daily), **kwargs)  # fmt: skip
 
     @property
     def configured(self) -> bool:
@@ -113,6 +118,12 @@ class OpenRouterCompiler:
                 else {
                     "per_client_per_min": self.limiter.per_client,
                     "total_per_min": self.limiter.total,
+                },
+                "daily": None
+                if self.daily_limiter is None
+                else {
+                    "per_client_per_day": self.daily_limiter.per_client,
+                    "total_per_day": self.daily_limiter.total,
                 },
             },
             "prompt_version": PROMPT_VERSION,
@@ -147,6 +158,12 @@ class OpenRouterCompiler:
         if len(prompt) > MAX_PROMPT_CHARS:
             raise CompileError("prompt_too_long", f"prompt exceeds {MAX_PROMPT_CHARS} characters",
                                422, {"length": len(prompt)})  # fmt: skip
+        if self.daily_limiter is not None:
+            wait = self.daily_limiter.check(client)
+            if wait is not None:
+                raise CompileError("daily_limit", "the daily compile budget of this server is used "
+                                   "up; samples and manual parameters still work", 429,
+                                   {"retry_after_s": round(wait, 1)})  # fmt: skip
         if self.limiter is not None:
             wait = self.limiter.check(client)
             if wait is not None:

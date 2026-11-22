@@ -1,0 +1,12 @@
+.git
+.venv
+.pytest_cache
+.ruff_cache
+**/__pycache__
+runs
+web/node_modules
+web/dist
+.env
+.env.*
+MUJOCO_LOG.TXT
+.DS_Store

@@ -116,6 +116,39 @@ class GateService:
                 "version": version, "eligible": c["eligible_for_promotion"],
                 "passes_all": c["passes_all"], "failed_criteria": failed}  # fmt: skip
 
+    def caveat(self) -> dict | None:
+        """Measured trade-off of the promoted candidate, for every place it can be selected."""
+        if self.preset is None or self.result["decision"]["verdict"] != "promote":
+            return None
+        cid = self.result["decision"]["candidate_id"]
+        g3 = self.result["candidates"][cid]["criteria"]["G3_regression"]
+        conds = {c["id"]: c for c in self.gate.doc["suites"]["gauntlet"]["conditions"]}
+
+        def label(cid_: str) -> str:
+            c = conds[cid_]
+            parts = [f"μ {c['ground_friction_mu']}" if c.get("ground_friction_mu") else "μ 0.6"]
+            if c.get("payload_kg"):
+                parts.append(f"{c['payload_kg']:g} kg")
+            return f"{' + '.join(parts)}, {c['force_n']:g} N shove"
+
+        worse = [{"condition": k, "label": label(k), "baseline_fell": v["baseline"]["fell"],
+                  "candidate_fell": v["candidate"]["fell"], "episodes": v["candidate"]["episodes"],
+                  "regressed": len(v["regressed"])}
+                 for k, v in g3["conditions"].items() if v["regressed"]]  # fmt: skip
+        h = self.result["candidates"][cid]["criteria"]["G2_holdout"]
+        parts = "; ".join(
+            f"{w['label']}: {w['baseline_fell']} → {w['candidate_fell']}/{w['episodes']} falls"
+            for w in worse
+        )
+        text = (
+            f"{self.status[cid]['version']} passed {self.gate.name} (locked holdout "
+            f"{h['baseline']['fell']} → {h['candidate']['fell']}/{h['candidate']['episodes']} "
+            f"falls), but it is not better everywhere: at {len(g3['regressed'])} shove timings "
+            f"it falls where v0 survives ({parts})."
+        )
+        return {"version": self.status[cid]["version"], "regressions": len(g3["regressed"]),
+                "conditions": worse, "text": text}  # fmt: skip
+
     def status_for(self, candidate_id: str | None) -> dict | None:
         """Gate status of a candidate id (ids are content hashes, so equal id = same inputs)."""
         if self.preset is None or candidate_id is None:

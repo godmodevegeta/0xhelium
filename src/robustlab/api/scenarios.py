@@ -217,7 +217,8 @@ class ScenarioService:
 
     # ------------------------------------------------------------------ replays
 
-    def replay_plan(self, run_dir: Path, result: dict, trial: int, ghost: str) -> dict:
+    def replay_plan(self, run_dir: Path, result: dict, trial: int, ghost: str,
+                    controller: dict | None = None) -> dict:  # fmt: skip
         """Resolve which recorded trajectories to show; raises LookupError (404) if unavailable.
         Returns {"ghost": {...}, "compute": callable(worker) -> replay payload}."""
         has_push = result["scenario"]["push"] is not None
@@ -280,6 +281,7 @@ class ScenarioService:
                     "run_id": run_dir.name,
                     "trial": trial,
                     "start_s": start_s,
+                    "controller": {"version": (controller or {}).get("version") or "v0-baseline"},
                     "mode": result["mode"],
                     "scenario": result["scenario"],
                     "ghost": ghost_info,

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { api, COLORS, fmt, pct, type LiveStress as LiveStressData, type Outcome, type RunStatus } from "../api";
-import { Advanced, Details, Evidence, EvidenceLink, ModeIntro, useJobReport } from "./Workspace";
+import { api, COLORS, controllerShort, fmt, pct, type LiveStress as LiveStressData, type Outcome, type RunStatus } from "../api";
+import { Advanced, ControllerPicker, Details, Evidence, EvidenceLink, ModeIntro, useController, useJobReport } from "./Workspace";
 
 interface Props {
   data: LiveStressData;
@@ -10,6 +10,7 @@ interface Props {
 }
 
 export function LiveStress({ data, onReplay, onRefresh, replaying }: Props) {
+  const controller = useController();
   const [status, setStatus] = useState<RunStatus | null>(null);
   const [seedText, setSeedText] = useState("");
   const [error, setError] = useState<string | null>(null);
@@ -58,7 +59,7 @@ export function LiveStress({ data, onReplay, onRefresh, replaying }: Props) {
       return;
     }
     try {
-      const started = await api.startRun(seed);
+      const started = await api.startRun(seed, controller);
       autoReplay.current = started.run_id;
       setStatus({ run_id: started.run_id, status: "queued", seed: started.seed, seed_source: "", requested_utc: "", reproduce: "", completed: 0, total: started.total });
       poll(started.run_id);
@@ -84,12 +85,13 @@ export function LiveStress({ data, onReplay, onRefresh, replaying }: Props) {
     <>
       <div className="mode">
         <ModeIntro eyebrow="Stress test · verified preset" title={`${cfg.trials} randomly timed ${cfg.attack.force_n} N shoves`}>
-          <p>Each trial pairs a nominal walk with the same walk shoved toward the robot's right for {cfg.attack.duration_s} s; only the shove start varies. Controller: frozen baseline v0.</p>
+          <p>Each trial pairs a nominal walk with the same walk shoved toward the robot's right for {cfg.attack.duration_s} s; only the shove start varies.</p>
         </ModeIntro>
         <div className="summary-box">
           <div><span className="muted">Preset</span> <strong>{data.preset.title}</strong> v{data.preset.version} · {cfg.command[0]} m/s · start times stratified over [{cfg.attack.start.low_s.toFixed(3)}, {cfg.attack.start.high_s.toFixed(3)}) s</div>
-          <div><span className="badge pre">Precomputed reference</span> {ref.physical_falls}/{ref.valid_trials} = {pct(ref.fall_rate)} of all 256 timings fell</div>
+          <div><span className="badge pre">Precomputed reference · v0</span> {ref.physical_falls}/{ref.valid_trials} = {pct(ref.fall_rate)} of all 256 timings fell</div>
         </div>
+        <ControllerPicker disabled={running} />
         <div className="cta">
           <button className="primary big wide" onClick={start} disabled={running}>
             {running ? `Running on the server… ${status?.completed ?? 0}/${total}` : `Run ${cfg.trials} trials`}
@@ -103,7 +105,7 @@ export function LiveStress({ data, onReplay, onRefresh, replaying }: Props) {
         </div>
         {status && (
           <div className="group">
-            <div className="group-label">{summary ? "Executed now" : "Executing"} · run {status.run_id} · seed {status.seed}</div>
+            <div className="group-label">{summary ? "Executed now" : "Executing"} · run {status.run_id} · seed {status.seed} · {controllerShort(status.controller)}</div>
             <div className="chips" role="group" aria-label="Trials">
               {chips.map((c) => (
                 <button key={c.trial} className="chip" style={{ background: c.outcome ? COLORS[c.outcome] : COLORS.none, color: c.outcome ? undefined : "var(--muted)" }}

@@ -6,6 +6,7 @@ import {
   api,
   ApiError,
   COLORS,
+  controllerShort,
   fmt,
   pct,
   type CaseSummary,
@@ -18,7 +19,7 @@ import {
   type ScenarioStatus,
   type ValidateResponse,
 } from "../api";
-import { Advanced, Details, Evidence, EvidenceLink, ModeIntro, useJobReport } from "./Workspace";
+import { Advanced, ControllerPicker, Details, Evidence, EvidenceLink, ModeIntro, useController, useJobReport } from "./Workspace";
 
 type Ghost = "primary" | "matched" | "original";
 
@@ -40,6 +41,7 @@ const DIRECTIONS: { label: string; deg: number }[] = [
 const clone = (doc: ScenarioDoc): ScenarioDoc => JSON.parse(JSON.stringify(doc)) as ScenarioDoc;
 
 export function ScenarioDesigner({ config, onReplay, onRefresh, replaying }: Props) {
+  const controller = useController();
   const initial = config.presets.find((p) => p.id === "icy-heavy-shove") ?? config.presets[0];
   const [doc, setDoc] = useState<ScenarioDoc>(() => clone(initial.scenario));
   const [presetId, setPresetId] = useState<string | null>(initial.id);
@@ -159,6 +161,7 @@ export function ScenarioDesigner({ config, onReplay, onRefresh, replaying }: Pro
         mode,
         ...(mode === "suite" ? { trials: config.suite_defaults.trials, ...(seed !== undefined ? { seed } : {}) } : {}),
         ...(compileId ? { compile_id: compileId } : {}),
+        ...(controller !== "v0-baseline" ? { controller } : {}),
       });
       setStatus({ run_id: started.run_id, status: "queued", request: started.request, completed: 0, total: mode === "suite" ? config.suite_defaults.trials : 1 });
       setGhost("matched");
@@ -182,7 +185,7 @@ export function ScenarioDesigner({ config, onReplay, onRefresh, replaying }: Pro
     <>
       <div className="mode">
         <ModeIntro eyebrow="Design scenario · friction × payload × shove" title="Test the robot against a disturbance">
-          <p>Pick a sample or describe one. The server validates every value and rejects, never clamps, anything out of range. Controller: frozen baseline v0.</p>
+          <p>Pick a sample or describe one. The server validates every value and rejects, never clamps, anything out of range.</p>
         </ModeIntro>
 
         <div className="group">
@@ -200,6 +203,7 @@ export function ScenarioDesigner({ config, onReplay, onRefresh, replaying }: Pro
           {compileId && <div className="xsmall muted">From OpenRouter compile {compileId}; edits are recorded as "edited after compile".</div>}
         </div>
 
+        <ControllerPicker disabled={running} />
         <div className="cta">
           <button className="primary big wide" onClick={() => void run("single")} disabled={!canRun}>
             {running ? `Running on the server… ${status?.completed ?? 0}/${status?.total ?? 1}` : "Run scenario"}
@@ -472,7 +476,7 @@ function ScenarioResultCard({ status, ghost, setGhost, onReplay, replaying }: {
   const origin = status.request.origin;
   const head = (
     <div className="sweep-head">
-      <strong>Executed now · scenario run {status.run_id} · {r.scenario.name}</strong>
+      <strong>Executed now · scenario run {status.run_id} · {r.scenario.name} · {controllerShort(status.request.controller?.version)}</strong>
       <span className="badge live">new simulation · commit {r.provenance.git.commit.slice(0, 7)}{r.provenance.git.dirty ? " (dirty tree)" : ""} · {fmt(r.wall_s, 2)} s</span>
     </div>
   );

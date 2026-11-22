@@ -280,6 +280,16 @@ def _cmd_walk(args: argparse.Namespace) -> int:
 EXIT_PAIRING = 4
 
 
+def _with_controller(root: Path, stack, version: str | None):
+    """Apply a policy-registry controller (default: frozen baseline). ControllerError is a
+    ValueError, so callers report it as invalid input."""
+    if version is None:
+        return stack
+    from robustlab.gate.controllers import load_controllers, resolve
+
+    return resolve(load_controllers(root), version).apply(stack)
+
+
 def _cmd_experiment(args: argparse.Namespace) -> int:
     root = Path(args.root)
     from robustlab.assets import AssetError, verify_assets
@@ -325,7 +335,8 @@ def _cmd_experiment(args: argparse.Namespace) -> int:
         print(f"experiment: {exc} (use --overwrite)", file=sys.stderr)
         return EXIT_WRITE
     try:
-        stack = load_stack(root, Path(config.policy), config.scene)
+        stack = _with_controller(root, load_stack(root, Path(config.policy), config.scene),
+                                 args.controller)  # fmt: skip
     except (PolicyError, ModelError, AssetError, SceneError, ValueError) as exc:
         print(f"experiment: {type(exc).__name__}: {exc}", file=sys.stderr)
         return EXIT_INVALID
@@ -381,7 +392,8 @@ def _cmd_discover(args: argparse.Namespace) -> int:
     from robustlab.experiments.stack import load_stack
 
     try:
-        stack = load_stack(root, Path(args.policy), "fall-contact")
+        stack = _with_controller(root, load_stack(root, Path(args.policy), "fall-contact"),
+                                 args.controller)  # fmt: skip
     except (AssetError, ValueError) as exc:
         print(f"discover: {type(exc).__name__}: {exc}", file=sys.stderr)
         return EXIT_INVALID
@@ -430,7 +442,8 @@ def _cmd_scenario(args: argparse.Namespace) -> int:
         print(f"scenario: {out / 'scenario_result.json'} exists (use --overwrite)", file=sys.stderr)
         return EXIT_WRITE
     try:
-        stack = load_stack(root, Path(args.policy), validated.scenario.scene)
+        stack = _with_controller(root, load_stack(root, Path(args.policy), validated.scenario.scene),
+                                 args.controller)  # fmt: skip
     except (AssetError, ValueError) as exc:
         print(f"scenario: {type(exc).__name__}: {exc}", file=sys.stderr)
         return EXIT_INVALID
@@ -694,6 +707,11 @@ def build_parser() -> argparse.ArgumentParser:
     experiment.add_argument(
         "--dry-run", action="store_true", help="print sampled start times without simulating"
     )
+    experiment.add_argument(
+        "--controller",
+        default=None,
+        help="policy registry version, e.g. v1-cand-ea7b9dbc0bbd (default: frozen v0)",
+    )
     experiment.add_argument("--root", default=".", help="repository root (default: current dir)")
     experiment.set_defaults(func=_cmd_experiment)
 
@@ -709,6 +727,11 @@ def build_parser() -> argparse.ArgumentParser:
     discover.add_argument("--policy", default="policies/go1-walk-s0.json")
     discover.add_argument("--out", required=True, help="output directory, e.g. runs/m4/x")
     discover.add_argument("--overwrite", action="store_true")
+    discover.add_argument(
+        "--controller",
+        default=None,
+        help="policy registry version, e.g. v1-cand-ea7b9dbc0bbd (default: frozen v0)",
+    )
     discover.add_argument("--root", default=".", help="repository root (default: current dir)")
     discover.set_defaults(func=_cmd_discover)
 
@@ -724,6 +747,11 @@ def build_parser() -> argparse.ArgumentParser:
     scenario.add_argument("--seed", type=int, default=0)
     scenario.add_argument("--policy", default="policies/go1-walk-s0.json")
     scenario.add_argument("--overwrite", action="store_true")
+    scenario.add_argument(
+        "--controller",
+        default=None,
+        help="policy registry version, e.g. v1-cand-ea7b9dbc0bbd (default: frozen v0)",
+    )
     scenario.add_argument("--root", default=".")
     scenario.set_defaults(func=_cmd_scenario)
 

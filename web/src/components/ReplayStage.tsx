@@ -7,7 +7,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
-import { COLORS, decodeFloat32, decodeInt32, fmt, type ModelPayload, type Replay } from "../api";
+import { BASELINE_VERSION, COLORS, controllerName, decodeFloat32, decodeInt32, fmt, type ModelPayload, type Replay } from "../api";
 import { computeText, directionWord, robotNames, sourceInfo } from "../replayInfo";
 import { PALETTE } from "../theme";
 
@@ -444,6 +444,7 @@ export function ReplayStage({ model, current, busy, error }: Props) {
             </span>
           )}
           {replay && !replay.push && <span className="hud-chip">no shove</span>}
+          {replay?.controller && <span className={`hud-chip${replay.controller.version === BASELINE_VERSION ? "" : " controller-v1"}`}>{controllerName(replay.controller.version)}</span>}
           {env && Math.abs(env.mu - env.nominal_mu) > 1e-9 && <span className="hud-chip">floor μ {env.mu.toFixed(2)} (trained {env.nominal_mu.toFixed(1)})</span>}
           {payloadKg > 0 && <span className="hud-chip">{payloadKg} kg payload, welded</span>}
           {busy && replay && <span className="hud-chip prev">Previous replay · kept until the new result arrives</span>}

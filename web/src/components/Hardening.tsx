@@ -1,7 +1,7 @@
 // Policy Hardening (M6): search a bounded residual reflex around the frozen policy on the server's
 // CPU, then compare baseline and candidate on identical episodes. This mode never promotes: the
 // status pill shows the verdict of the pre-registered M7 gate (gate-v1) for the candidate shown.
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useContext, useEffect, useRef, useState } from "react";
 import type { ShowReplay } from "../App";
 import {
   COLORS,
@@ -18,7 +18,7 @@ import {
   type SetSummary,
 } from "../api";
 import { PALETTE } from "../theme";
-import { Advanced, Details, Evidence, EvidenceLink, ModeIntro, useJobReport } from "./Workspace";
+import { Advanced, ControllerContext, Details, Evidence, EvidenceLink, ModeIntro, useJobReport } from "./Workspace";
 
 interface Props {
   info: HardeningInfo;
@@ -55,6 +55,7 @@ function surv(s: SetSummary | null | undefined) {
 }
 
 export function Hardening({ info, gate, show, onRefresh, replaying }: Props) {
+  const caveat = useContext(ControllerContext).info?.caveat;
   const [current, setCurrent] = useState<Current | null>(
     info.preset ? { key: info.preset.key, record: info.preset.record, origin: "precomputed" } : null,
   );
@@ -166,7 +167,10 @@ export function Hardening({ info, gate, show, onRefresh, replaying }: Props) {
         <ModeIntro eyebrow="Harden controller · CPU reflex search" title="Tune a bounded reflex around the frozen policy">
           <p>The pretrained policy stays unchanged. Seeded CMA-ES tunes a 10-parameter reflex on the server CPU against recorded shove failures and nominal walking. Not PPO, not fine-tuning.</p>
         </ModeIntro>
-        <div><GatePill status={gateStatus} /></div>
+        <div className="controller-picker">
+          <div><GatePill status={gateStatus} /></div>
+          {gateStatus?.status === "promoted" && caveat && <span className="xsmall warn-text">{caveat.text}</span>}
+        </div>
         <div className="group">
           <label className="group-label" htmlFor="harden-focus">Failures to harden against</label>
           <select id="harden-focus" value={focus} onChange={(e) => setFocus(e.target.value)} disabled={running}>

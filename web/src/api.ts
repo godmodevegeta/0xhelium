@@ -83,6 +83,7 @@ export interface HiddenPhase extends ReportSummary {
 export interface RunListEntry {
   run_id: string;
   seed: number;
+  controller?: string;
   requested_utc: string;
   status: string;
   physical_falls?: number;
@@ -103,6 +104,7 @@ export interface RunStatus {
   status: "queued" | "running" | "done" | "failed" | "incomplete";
   seed: number;
   seed_source: string;
+  controller?: string;
   requested_utc: string;
   reproduce: string;
   completed?: number;
@@ -183,6 +185,8 @@ export interface Replay {
   mode?: "single" | "suite" | "hardening" | "gate";
   // Measured on the server for this replay (JobManager.replay)
   compute?: { episodes: number; control_ticks: number; physics_steps: number; wall_s: number; engine: string; cached: boolean };
+  // Controller every robot in a Stress / Discover / Design / preset replay used
+  controller?: { version: string };
   // The larger run this replay comes from (gate evaluation, candidate search)
   evidence_compute?: { label: string; rollouts: number; wall_s: number; workers: number };
   gate?: string;
@@ -315,6 +319,7 @@ export interface ScenarioRunEntry {
   mode: "single" | "suite";
   name: string;
   origin: string;
+  controller?: string;
   requested_utc: string;
   status: string;
   outcome?: Outcome;
@@ -372,6 +377,7 @@ export interface ScenarioStatus {
   run_id: string;
   status: "queued" | "running" | "done" | "failed" | "incomplete";
   request: {
+    controller?: { version: string };
     mode: "single" | "suite";
     origin: { kind: string; compile_id?: string; model?: string; edited_after_compile?: boolean };
     reproduce: string;
@@ -392,6 +398,7 @@ export interface ScenarioRunRequest {
   trials?: number;
   seed?: number;
   compile_id?: string;
+  controller?: string;
 }
 
 // ---------------------------------------------------------------- M4 failure discovery
@@ -471,7 +478,7 @@ export interface DiscoveryStatus {
   run_id: string;
   status: "queued" | "running" | "done" | "failed" | "incomplete";
   stage: string;
-  request: { algorithm: string; budget: number; seed: number; seed_source: string; shrink_budget: number; reproduce: string };
+  request: { algorithm: string; budget: number; seed: number; seed_source: string; shrink_budget: number; reproduce: string; controller?: { version: string } };
   evaluations?: Evaluation[];
   completed?: number;
   budget?: number;
@@ -512,7 +519,7 @@ export interface DiscoveryInfo {
     found_failure_fisher_p_two_sided: number;
     git: { commit: string };
   };
-  runs: { run_id: string; algorithm: string; budget: number; seed: number; status: string; found_failure?: boolean; final_impulse_ns?: number | null; final_source?: string | null; stop_reason?: string }[];
+  runs: { run_id: string; algorithm: string; budget: number; seed: number; controller?: string; status: string; found_failure?: boolean; final_impulse_ns?: number | null; final_source?: string | null; stop_reason?: string }[];
 }
 
 export class ApiError extends Error {
@@ -555,22 +562,25 @@ export const api = {
   hiddenPhase: () => request<HiddenPhase>("/api/presets/hidden-phase"),
   hiddenReplay: (substep: number) => request<Replay>(`/api/presets/hidden-phase/replay/${substep}`),
   liveStress: () => request<LiveStress>("/api/presets/live-stress"),
-  startRun: (seed: number | null) =>
+  startRun: (seed: number | null, controller?: string) =>
     request<{ run_id: string; seed: number; total: number }>("/api/presets/live-stress/runs", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(seed === null ? {} : { seed }),
+      body: JSON.stringify({ ...(seed === null ? {} : { seed }), ...(controller ? { controller } : {}) }),
     }),
   run: (runId: string) => request<RunStatus>(`/api/runs/${encodeURIComponent(runId)}`),
   runReplay: (runId: string, trial: number) =>
     request<Replay>(`/api/runs/${encodeURIComponent(runId)}/trials/${trial}/replay`),
   discoveryInfo: () => request<DiscoveryInfo>("/api/discovery"),
-  startDiscovery: (body: { algorithm: string; budget: number; seed: number | null; shrink_budget: number }) =>
-    request<{ run_id: string }>("/api/discovery/runs", {
+  startDiscovery: (body: { algorithm: string; budget: number; seed: number | null; shrink_budget: number; controller?: string }) => {
+    const { seed, controller, ...rest } = body;
+    return request<{ run_id: string }>("/api/discovery/runs", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(body.seed === null ? { algorithm: body.algorithm, budget: body.budget, shrink_budget: body.shrink_budget } : body),
-    }),
+      body: JSON.stringify({ ...rest, ...(seed === null ? {} : { seed }), ...(controller ? { controller } : {}) }),
+    });
+  },
+  controllers: () => request<ControllersInfo>("/api/controllers"),
   discoveryStatus: (runId: string) => request<DiscoveryStatus>(`/api/discovery/runs/${encodeURIComponent(runId)}`),
   cancelDiscovery: (runId: string) =>
     request<{ cancel_requested: boolean }>(`/api/discovery/runs/${encodeURIComponent(runId)}/cancel`, { method: "POST" }),
@@ -888,4 +898,31 @@ export const gateApi = {
 export function gateStatusFor(gate: GateInfo | null, candidateId: string | undefined): GateStatus | null {
   if (!gate?.candidates || !candidateId) return null;
   return gate.candidates.find((c) => c.candidate_id === candidateId)?.gate_status ?? null;
+}
+// ---------------------------------------------------------------- policy selection (release)
+export interface ControllerEntry {
+  version: string;
+  kind: string;
+  policy_sha256: string;
+  candidate_id: string | null;
+  reflex_record: string | null;
+  promoted_by: string | null;
+  gate_status: GateStatus | null;
+  active: boolean;
+}
+export interface ControllersInfo {
+  default: string;
+  controllers: ControllerEntry[];
+  caveat: { version: string; regressions: number; conditions: { condition: string; baseline_fell: number; candidate_fell: number; episodes: number; regressed: number }[]; text: string } | null;
+  semantics: string;
+}
+export const BASELINE_VERSION = "v0-baseline";
+export function shortVersion(v: string | undefined | null): string {
+  return (v ?? BASELINE_VERSION).split("-")[0];
+}
+export function controllerName(v: string | undefined | null): string {
+  return !v || v === BASELINE_VERSION ? "v0 frozen baseline" : `${shortVersion(v)} promoted reflex`;
+}
+export function controllerShort(v: string | undefined | null): string {
+  return !v || v === BASELINE_VERSION ? "v0 baseline" : `${shortVersion(v)} promoted`;
 }

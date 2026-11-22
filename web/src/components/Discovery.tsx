@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import {
   api,
   COLORS,
+  controllerShort,
   fmt,
   type DiscoveryInfo,
   type DiscoveryRecord,
@@ -11,7 +12,7 @@ import {
   type SearchCandidate,
 } from "../api";
 import { PALETTE } from "../theme";
-import { Advanced, Details, Evidence, EvidenceLink, ModeIntro, useJobReport } from "./Workspace";
+import { Advanced, ControllerPicker, Details, Evidence, EvidenceLink, ModeIntro, useController, useJobReport } from "./Workspace";
 
 interface Props {
   info: DiscoveryInfo;
@@ -36,6 +37,7 @@ function candidateText(c: SearchCandidate): string {
 }
 
 export function Discovery({ info, onReplay, onRefresh, replaying }: Props) {
+  const controller = useController();
   const [algorithm, setAlgorithm] = useState("cmaes");
   const [budget, setBudget] = useState(info.defaults.budget);
   const [shrinkBudget, setShrinkBudget] = useState(info.defaults.shrink_budget);
@@ -87,7 +89,7 @@ export function Discovery({ info, onReplay, onRefresh, replaying }: Props) {
     if (!Number.isInteger(shrinkBudget) || shrinkBudget < lim.shrink_budget.min || shrinkBudget > lim.shrink_budget.max)
       return setError(`Shrink budget must be between ${lim.shrink_budget.min} and ${lim.shrink_budget.max}.`);
     try {
-      const started = await api.startDiscovery({ algorithm, budget, seed, shrink_budget: shrinkBudget });
+      const started = await api.startDiscovery({ algorithm, budget, seed, shrink_budget: shrinkBudget, controller });
       autoReplay.current = started.run_id;
       poll(started.run_id);
     } catch (e) {
@@ -117,7 +119,7 @@ export function Discovery({ info, onReplay, onRefresh, replaying }: Props) {
     <>
       <div className="mode">
         <ModeIntro eyebrow="Discover failure · bounded search" title="Find the weakest shove that still makes it fall">
-          <p>Every candidate shove (force, direction, start, duration) is a real MuJoCo rollout; the result is the lowest-impulse <em>confirmed</em> fall within the budget. Controller: frozen baseline v0.</p>
+          <p>Every candidate shove (force, direction, start, duration) is a real MuJoCo rollout; the result is the lowest-impulse <em>confirmed</em> fall within the budget.</p>
         </ModeIntro>
         <div className="group">
           <div className="group-label" id="alg-label">Search algorithm</div>
@@ -136,6 +138,7 @@ export function Discovery({ info, onReplay, onRefresh, replaying }: Props) {
             {!BUDGETS.includes(budget) && <button aria-pressed>{budget}</button>}
           </div>
         </div>
+        <ControllerPicker disabled={running} />
         <div className="cta">
           <button className="primary big wide" onClick={start} disabled={running}>
             {running ? `${status?.stage === "search" ? "Searching" : status?.stage ?? "Running"} on the server… ${status?.completed ?? 0}/${runBudget}` : "Discover failure"}
@@ -155,7 +158,7 @@ export function Discovery({ info, onReplay, onRefresh, replaying }: Props) {
         </div>
         {record && status && (
           <div className="summary-box">
-            <div className="group-label">Executed now · {status.request.algorithm === "cmaes" ? "CMA-ES" : "Random Search"} · seed {status.request.seed}</div>
+            <div className="group-label">Executed now · {status.request.algorithm === "cmaes" ? "CMA-ES" : "Random Search"} · seed {status.request.seed} · {controllerShort(status.request.controller?.version)}</div>
             {!record.search.found_failure && <div className="bad">No physical failure in {record.accounting.search_rollouts} evaluations. Nothing is shown in its place.</div>}
             {final && (
               <>
@@ -180,7 +183,7 @@ export function Discovery({ info, onReplay, onRefresh, replaying }: Props) {
           <Evidence title={record ? "Search record" : "Search in progress"} summary={`${status.request.algorithm} · run ${status.run_id}`} open>
             <div className="sweep-head">
               <strong>
-                {record ? "Executed now" : "Executing"} · {status.request.algorithm === "cmaes" ? "CMA-ES" : "Random Search"} · seed {status.request.seed} ({status.request.seed_source}) · run {status.run_id}
+                {record ? "Executed now" : "Executing"} · {status.request.algorithm === "cmaes" ? "CMA-ES" : "Random Search"} · seed {status.request.seed} ({status.request.seed_source}) · run {status.run_id} · {controllerShort(status.request.controller?.version)}
               </strong>
               {record && <span className="badge live">new simulations · commit {record.provenance.git.commit.slice(0, 7)} · {fmt(record.wall_s, 1)} s</span>}
             </div>

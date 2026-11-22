@@ -201,6 +201,13 @@ LABEL_SCAN = r"""(async (step) => {
 })"""
 
 
+def api_get(base: str, path: str) -> dict:
+    import urllib.request
+
+    with urllib.request.urlopen(base + path, timeout=60) as r:
+        return json.loads(r.read())
+
+
 def button(text: str, scope: str = "document") -> str:
     return (f"[...{scope}.querySelectorAll('button')].find(e => e.offsetParent !== null && !e.disabled "
             f"&& e.textContent.trim().startsWith({json.dumps(text)}))")  # fmt: skip
@@ -394,6 +401,28 @@ async def run(base: str, nokey: str | None, out: Path) -> dict:
             results["flows"]["stress"] = {"title": title, "seconds": round(time.monotonic() - started, 2), "previous_label_while_running": prev,
                                           "chips": await page.eval("document.querySelectorAll('.chips .chip').length")}  # fmt: skip
             await page.shot(out / "flow-stress-1440x900.png")
+            # ---------------------------------------------------------- Stress with the promoted controller
+            await page.click(button("v1 promoted", "document.querySelector('.controls-col')"))
+            await asyncio.sleep(0.4)
+            caveat = await page.eval(
+                "[...document.querySelectorAll('.controller-picker .warn-text')].filter(e => e.offsetParent).map(e => e.textContent).join(' ')"
+            )
+            await page.click(button("Run 16 trials"))
+            await page.until(
+                "[...document.querySelectorAll('.hud-chip')].some(e => e.textContent === 'v1 promoted reflex') && !document.querySelector('.stage-overlay')",
+                120,
+            )
+            await asyncio.sleep(1.0)
+            results["flows"]["stress_v1"] = {
+                "caveat": caveat,
+                "url_has_controller": await page.eval("location.search.includes('controller=v1-')"),
+                "summary_controller": await page.eval(
+                    "[...document.querySelectorAll('.summary-strip .item')].map(e => e.textContent).find(t => t.startsWith('controller:'))"
+                ),
+            }
+            await page.shot(out / "flow-stress-v1-1440x900.png")
+            await page.click(button("v0 baseline", "document.querySelector('.controls-col')"))
+            await asyncio.sleep(0.3)
 
             # ---------------------------------------------------------- Discover: CMA-ES, budget 32
             await page.click(nav("Discover failure"))
@@ -508,20 +537,13 @@ async def run(base: str, nokey: str | None, out: Path) -> dict:
 
             # ---------------------------------------------------------- legacy deep links (M3-M6 URLs)
             links = {}
-            import glob as _glob
-
-            sc = sorted(Path(p).name for p in _glob.glob("runs/web/scenarios/sc-*"))
-            ds = sorted(
-                Path(p).name
-                for p in _glob.glob("runs/web/discovery/ds-*")
-                if (Path(p) / "discovery.json").exists()
-                and json.loads((Path(p) / "discovery.json").read_text()).get("final")
-            )
-            ls_ = sorted(
-                Path(p).name
-                for p in _glob.glob("runs/web/live-stress/ls-*")
-                if (Path(p) / "experiment.json").exists()
-            )
+            # Run ids come from the server's own lists, so this works against a deployed URL too.
+            sc = sorted(r["run_id"] for r in api_get(base, "/api/scenarios/config")["runs"]
+                        if r["status"] == "done")  # fmt: skip
+            ds = sorted(r["run_id"] for r in api_get(base, "/api/discovery")["runs"]
+                        if r["status"] == "done" and r.get("found_failure"))  # fmt: skip
+            ls_ = sorted(r["run_id"] for r in api_get(base, "/api/presets/live-stress")["runs"]
+                         if r["status"] == "done")  # fmt: skip
             cases = [
                 ("?tab=hidden&replay=611", "Recorded sweep", "Results"),
                 (
@@ -645,6 +667,11 @@ def main() -> int:
         failed.append("harden_replay.gate_status_pill")
     if "not evaluated" not in (flows["harden_run"].get("status_pill") or ""):
         failed.append("harden_run.executed_candidate_not_promoted")
+    v1 = flows.get("stress_v1", {})
+    if "16 shove timings" not in v1.get("caveat", "") or not v1.get("url_has_controller"):
+        failed.append("stress_v1.caveat_or_url")
+    if v1.get("summary_controller") != "controller: v1 promoted reflex":
+        failed.append("stress_v1.summary_controller")
     gate = flows.get("gate_replay", {})
     if "matches gate-v1 result" not in gate.get("source", ""):
         failed.append("gate_replay.verification")
