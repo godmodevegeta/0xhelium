@@ -26,7 +26,7 @@ WORKDIR /app
 COPY --from=source --chown=app /src/ /app/
 RUN uv sync --frozen --no-dev --extra server && rm -rf web/node_modules web/dist
 COPY --from=web --chown=app /src/web/dist /app/web/dist
-RUN chown app /app && /app/.venv/bin/robustlab verify-assets && cat /app/DEPLOYED_COMMIT
+RUN chown app /app && /app/.venv/bin/robustlab verify-assets && /app/.venv/bin/robustlab doctor && cat /app/DEPLOYED_COMMIT
 
 USER app
 ENV PORT=7860 \

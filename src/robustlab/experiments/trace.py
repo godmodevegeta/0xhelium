@@ -190,6 +190,11 @@ def git_revision(repo_root: Path) -> dict[str, Any]:
             check=True,
         ).stdout
     except (OSError, subprocess.SubprocessError):
+        # A container image built from a clean clone has no .git but records the commit it was
+        # built from (deploy/huggingface/Dockerfile).
+        deployed = Path(repo_root) / "DEPLOYED_COMMIT"
+        if deployed.is_file():
+            return {"commit": deployed.read_text().split()[0], "dirty": False}
         return {"commit": "unknown", "dirty": None}
     return {"commit": commit, "dirty": bool(status.strip())}
 

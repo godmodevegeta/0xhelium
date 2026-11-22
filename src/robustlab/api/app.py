@@ -195,6 +195,17 @@ def create_app(settings: ServerSettings | None = None, compiler=None) -> FastAPI
     async def wait(future):
         return await asyncio.wrap_future(future)
 
+    # Which source revision is running: DEPLOYED_COMMIT is written by the container build (the
+    # image has no .git); a checkout reports its git revision.
+    deployed = settings.root / "DEPLOYED_COMMIT"
+    if deployed.is_file():
+        commit, _, committed = deployed.read_text().strip().partition(" ")
+        build = {"commit": commit, "committed": committed or None, "source": "container build"}
+    else:
+        from robustlab.experiments.trace import git_revision
+
+        build = {**git_revision(settings.root), "source": "git checkout"}
+
     @app.get("/api/health")
     async def health():
         return {
@@ -208,6 +219,15 @@ def create_app(settings: ServerSettings | None = None, compiler=None) -> FastAPI
                 "live-stress": live.meta["version"],
             },
             "physics": "native MuJoCo on the server; the browser only replays recorded poses",
+            "build": build,
+            "limits": {
+                "concurrent_jobs": 1,
+                "job_starts_per_client_per_10min": settings.job_starts_per_client,
+                "job_starts_total_per_10min": settings.job_starts_total,
+                "replay_queue": settings.replay_queue,
+                "discovery_timeout_s": settings.discovery_timeout_s,
+                "hardening_wall_clock_s": settings.hardening_wall_clock_s,
+            },
         }
 
     @app.get("/api/model")

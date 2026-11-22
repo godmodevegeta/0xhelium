@@ -22,7 +22,7 @@ RUN uv sync --frozen --no-dev --extra server --no-install-project
 COPY --chown=app . .
 RUN uv sync --frozen --no-dev --extra server && rm -rf web/node_modules web/dist
 COPY --from=web --chown=app /src/web/dist web/dist
-RUN chown app /app && /app/.venv/bin/robustlab verify-assets
+RUN chown app /app && /app/.venv/bin/robustlab verify-assets && /app/.venv/bin/robustlab doctor
 
 USER app
 # Public-deployment defaults (docs/deployment.md); override with the host's environment settings.
