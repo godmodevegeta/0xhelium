@@ -588,7 +588,8 @@ export const api = {
   discoveryReplay: (runId: string, which: "final" | "search") =>
     request<Replay>(`/api/discovery/runs/${encodeURIComponent(runId)}/replay?which=${which}`),
   scenarioConfig: () => request<ScenarioConfig>("/api/scenarios/config"),
-  validateScenario: (scenario: ScenarioDoc) => request<ValidateResponse>("/api/scenarios/validate", postJson({ scenario })),
+  validateScenario: (scenario: ScenarioDoc, signal: AbortSignal) =>
+    request<ValidateResponse>("/api/scenarios/validate", { ...postJson({ scenario }), signal }),
   compileScenario: (prompt: string) => request<CompileResponse>("/api/scenarios/compile", postJson({ prompt })),
   startScenario: (body: ScenarioRunRequest) => request<{ run_id: string; request: ScenarioStatus["request"] }>("/api/scenarios/runs", postJson(body)),
   scenarioStatus: (runId: string) => request<ScenarioStatus>(`/api/scenarios/runs/${encodeURIComponent(runId)}`),

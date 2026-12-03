@@ -39,6 +39,7 @@ const DIRECTIONS: { label: string; deg: number }[] = [
 ];
 
 const clone = (doc: ScenarioDoc): ScenarioDoc => JSON.parse(JSON.stringify(doc)) as ScenarioDoc;
+const VALIDATION_RETRY_DELAYS = [1000, 2500];
 
 export function ScenarioDesigner({ config, onReplay, onRefresh, replaying }: Props) {
   const controller = useController();
@@ -46,8 +47,9 @@ export function ScenarioDesigner({ config, onReplay, onRefresh, replaying }: Pro
   const [doc, setDoc] = useState<ScenarioDoc>(() => clone(initial.scenario));
   const [presetId, setPresetId] = useState<string | null>(initial.id);
   const lastPush = useRef<ScenarioPush>(initial.scenario.push ?? DEFAULT_PUSH);
-  const [preview, setPreview] = useState<{ key: string; data: ValidateResponse } | null>(null);
+  const [preview, setPreview] = useState<{ key: string; data: ValidateResponse | null } | null>(null);
   const [validating, setValidating] = useState(false);
+  const [validationRetry, setValidationRetry] = useState(0);
   const [prompt, setPrompt] = useState("");
   const [compiling, setCompiling] = useState(false);
   const [compiled, setCompiled] = useState<CompileResponse | null>(null);
@@ -64,16 +66,34 @@ export function ScenarioDesigner({ config, onReplay, onRefresh, replaying }: Pro
 
   // Server-side validation of the current form, debounced.
   useEffect(() => {
+    const request = new AbortController();
+    const scenario = JSON.parse(key) as ScenarioDoc;
+    let handle: number;
+
+    const validate = async (attempt: number) => {
+      try {
+        const data = await api.validateScenario(scenario, request.signal);
+        if (!request.signal.aborted) setPreview({ key, data });
+      } catch (error) {
+        if (request.signal.aborted) return;
+        const transient = error instanceof TypeError || (error instanceof ApiError && [502, 503, 504].includes(error.status));
+        const delay = VALIDATION_RETRY_DELAYS[attempt];
+        if (transient && delay !== undefined) {
+          handle = window.setTimeout(() => void validate(attempt + 1), delay);
+          return;
+        }
+        setPreview({ key, data: null });
+      }
+      if (!request.signal.aborted) setValidating(false);
+    };
+
     setValidating(true);
-    const handle = window.setTimeout(() => {
-      api
-        .validateScenario(JSON.parse(key) as ScenarioDoc)
-        .then((data) => setPreview({ key, data }))
-        .catch((e) => setPreview({ key, data: { valid: false, errors: [{ field: "request", reason: String(e) }] } }))
-        .finally(() => setValidating(false));
-    }, 350);
-    return () => window.clearTimeout(handle);
-  }, [key]);
+    handle = window.setTimeout(() => void validate(0), 350);
+    return () => {
+      window.clearTimeout(handle);
+      request.abort();
+    };
+  }, [key, validationRetry]);
 
   useEffect(() => {
     const runId = new URLSearchParams(window.location.search).get("run"); // deep link to a run
@@ -173,6 +193,7 @@ export function ScenarioDesigner({ config, onReplay, onRefresh, replaying }: Pro
   };
 
   const current = preview && preview.key === key ? preview.data : null;
+  const validationFailed = !validating && preview?.key === key && preview.data === null;
   const valid = current?.valid ? (current as ScenarioPreview) : null;
   const running = status?.status === "queued" || status?.status === "running";
   const canRun = valid !== null && !validating && !running;
@@ -199,7 +220,12 @@ export function ScenarioDesigner({ config, onReplay, onRefresh, replaying }: Pro
 
         <div className="summary-box" aria-live="polite">
           <div><span className="muted">Scenario</span> <strong>{doc.name}</strong> · {describeDoc(doc, config.nominal_mu)}</div>
-          <ValidationLine data={current} validating={validating} />
+          {validationFailed ? (
+            <div className="row wrap small">
+              <span>Couldn’t check the scenario.</span>
+              <button onClick={() => setValidationRetry((attempt) => attempt + 1)}>Retry validation</button>
+            </div>
+          ) : <ValidationLine data={current} validating={validating} />}
           {compileId && <div className="xsmall muted">From OpenRouter compile {compileId}; edits are recorded as "edited after compile".</div>}
         </div>
 

@@ -217,6 +217,44 @@ def nav(label: str) -> str:
     return button(label, "document.querySelector('nav.nav')")
 
 
+async def check_validation_recovery(page: Page, base: str) -> None:
+    inject = await page.call(
+        "Page.addScriptToEvaluateOnNewDocument",
+        source="""(() => {
+          const fetchOriginal = window.fetch.bind(window);
+          const state = { failures: 1, calls: 0 };
+          window.validationTest = state;
+          window.fetch = (input, init) => {
+            if (input === '/api/scenarios/validate') {
+              state.calls++;
+              if (state.failures-- > 0) return Promise.resolve(new Response(null, { status: 502 }));
+            }
+            return fetchOriginal(input, init);
+          };
+        })();""",
+    )
+    run_button = button("Run scenario")
+    retry_button = button("Retry validation")
+    try:
+        await page.call("Page.navigate", url=base + "/?tab=design")
+        await page.until("window.validationTest?.calls === 1")
+        state = await page.until(
+            "document.querySelector('.controls-col .badge.warn')?.textContent.includes('invalid')"
+            f" ? 'invalid' : Boolean({run_button}) && 'runnable'"
+        )
+        assert state == "runnable", "a gateway error was presented as invalid scenario parameters"
+        assert await page.eval("window.validationTest.calls") == 2
+
+        await page.eval("window.validationTest.failures = 10")
+        await page.click(button("low-friction-0.2"))
+        await page.until(f"Boolean({retry_button})")
+        await page.eval("window.validationTest.failures = 0")
+        await page.click(retry_button)
+        await page.until(f"Boolean({run_button})")
+    finally:
+        await page.call("Page.removeScriptToEvaluateOnNewDocument", identifier=inject["identifier"])
+
+
 def judge(g: dict, width: int, height: int) -> dict:
     desktop = width >= 1024
     inside = lambda r: (
@@ -612,6 +650,8 @@ async def run(base: str, nokey: str | None, out: Path) -> dict:
                 await page.shot(out / f"labels-{width}x{height}.png")
             results["flows"]["label_scans"] = scans
             await page.size(1440, 900)
+
+            await check_validation_recovery(page, base)
 
             # ---------------------------------------------------------- no OpenRouter key
             if nokey:
