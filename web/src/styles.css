@@ -298,6 +298,11 @@ footer { max-width: var(--content-max); margin: 0 auto; padding: 0 var(--gutter)
 
 /* ---------------------------------------------------------------- responsive */
 @media (max-width: 1199px) { .brand .tag { display: none; } }
+@media (min-width: 1024px) and (max-width: 1199px) {
+  .stage-card:not(.expanded):not(:fullscreen) .canvas:not(.playground-canvas) {
+    max-height: max(260px, calc(100svh - 375px));
+  }
+}
 @media (max-width: 1023px) {
   .topbar-inner { flex-direction: column; align-items: stretch; gap: var(--s2); padding: var(--s2) var(--gutter); }
   .brand .tag { display: none; }
