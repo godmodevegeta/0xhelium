@@ -26,6 +26,7 @@ interface Props {
   show: ShowReplay;
   onRefresh: () => void;
   replaying: string | null;
+  liveEnabled: boolean;
 }
 
 type Ghost = "baseline" | "matched";
@@ -54,7 +55,7 @@ function surv(s: SetSummary | null | undefined) {
   return s ? `${s.attack_survived}/${s.attacks}` : "—";
 }
 
-export function Hardening({ info, gate, show, onRefresh, replaying }: Props) {
+export function Hardening({ info, gate, show, onRefresh, replaying, liveEnabled }: Props) {
   const caveat = useContext(ControllerContext).info?.caveat;
   const [current, setCurrent] = useState<Current | null>(
     info.preset ? { key: info.preset.key, record: info.preset.record, origin: "precomputed" } : null,
@@ -164,14 +165,16 @@ export function Hardening({ info, gate, show, onRefresh, replaying }: Props) {
   return (
     <>
       <div className="mode">
-        <ModeIntro eyebrow="Harden controller · CPU reflex search" title="Tune a bounded reflex around the frozen policy">
-          <p>The pretrained policy stays unchanged. Seeded CMA-ES tunes a 10-parameter reflex on the server CPU against recorded shove failures and nominal walking. Not PPO, not fine-tuning.</p>
+        <ModeIntro eyebrow="Harden controller · CPU reflex search" title={liveEnabled ? "Tune a bounded reflex around the frozen policy" : "Replay a hardened controller"}>
+          {liveEnabled
+            ? <p>The pretrained policy stays unchanged. Seeded CMA-ES tunes a 10-parameter reflex on the server CPU against recorded shove failures and nominal walking. Not PPO, not fine-tuning.</p>
+            : <p>Compare the frozen walking policy and a recorded reflex candidate under the same shove.</p>}
         </ModeIntro>
         <div className="controller-picker">
           <div><GatePill status={gateStatus} /></div>
           {gateStatus?.status === "promoted" && caveat && <span className="xsmall warn-text">{caveat.text}</span>}
         </div>
-        <div className="group">
+        {liveEnabled && <><div className="group">
           <label className="group-label" htmlFor="harden-focus">Failures to harden against</label>
           <select id="harden-focus" value={focus} onChange={(e) => setFocus(e.target.value)} disabled={running}>
             <option value="">All {selectable.length} recorded training failures (+ variants, nominal walks)</option>
@@ -201,7 +204,7 @@ export function Hardening({ info, gate, show, onRefresh, replaying }: Props) {
             {status?.status === "failed" && <span className="error">Hardening failed: {status.error}</span>}
             {!running && !error && <span>Population {info.defaults.popsize} on {info.defaults.workers} CPU workers, {info.limits.wall_clock_s} s cap. A run here produces a candidate; it is never promoted from this page.</span>}
           </div>
-        </div>
+        </div></>}
 
         {rec && current && (
           <div className="summary-box">

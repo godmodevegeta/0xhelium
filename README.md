@@ -178,6 +178,7 @@ committed; `scripts/fetch_assets.py` re-downloads them from the pinned weeble co
 
 ## Documentation
 
+- [Public demo deployment on Render Free](deploy/render/README.md)
 - `.kiro/steering/` — product, technical, structure and delivery steering files
 - `.kiro/specs/m0-walking-go1/` — M0 requirements, design and tasks
 - `docs/kiro_build_log.md` — Kiro tasks mapped to observed commands and results

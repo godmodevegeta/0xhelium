@@ -330,6 +330,7 @@ export interface ScenarioRunEntry {
 }
 
 export interface ScenarioConfig {
+  demo_mode: boolean;
   bounds: Record<string, [number, number]>;
   nominal_mu: number;
   presets: { id: string; file: string; note: string; scenario: ScenarioDoc; sha256: string }[];

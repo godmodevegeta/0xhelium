@@ -45,12 +45,17 @@ export function App() {
   const params = new URLSearchParams(window.location.search);
   const requestedTab = params.get("tab");
   const initialTab = TABS.find((t) => requestedTab !== null && t.aliases.includes(requestedTab))?.key ?? "designer";
-  const [tab, setTab] = useState<Tab>(initialTab);
+  const [selectedTab, setTab] = useState<Tab>(initialTab);
   const [model, setModel] = useState<ModelPayload | null>(null);
   const [hidden, setHidden] = useState<HiddenPhaseData | null>(null);
   const [live, setLive] = useState<LiveStressData | null>(null);
   const [discovery, setDiscovery] = useState<DiscoveryInfo | null>(null);
   const [designer, setDesigner] = useState<ScenarioConfig | null>(null);
+  const demoMode = designer?.demo_mode === true;
+  const tabs = demoMode ? TABS.filter((t) => t.key !== "live" && t.key !== "discovery") : TABS;
+  const tab = tabs.some((t) => t.key === selectedTab) ? selectedTab : "designer";
+  const tabLabel = (key: Tab) => demoMode && key === "hardening"
+    ? "Hardening example" : TABS.find((t) => t.key === key)!.label;
   const [hardening, setHardening] = useState<HardeningInfo | null>(null);
   const [gate, setGate] = useState<GateInfo | null>(null);
   const [controllers, setControllers] = useState<ControllersInfo | null>(null);
@@ -199,9 +204,9 @@ export function App() {
             </div>
             <div className="nav-scroller">
               <nav className="nav" aria-label="Modes" ref={navRef}>
-                {TABS.map((t) => (
+                {tabs.map((t) => (
                   <button key={t.key} aria-current={tab === t.key ? "page" : undefined} onClick={() => selectTab(t.key)}>
-                    {t.label}
+                    {tabLabel(t.key)}
                     {jobs[t.key] && <span className="dot" style={{ background: "var(--accent)", marginLeft: 6 }} aria-label="running" />}
                   </button>
                 ))}
@@ -230,7 +235,7 @@ export function App() {
               </ModeContext.Provider>
               <ModeContext.Provider value={slot("hardening")}>
                 <div hidden={tab !== "hardening"}>
-                  {hardening ? <Hardening info={hardening} gate={gate} show={show} onRefresh={refreshHardening} replaying={loadingKey} /> : <p className="muted">Loading…</p>}
+                  {hardening ? <Hardening info={hardening} gate={gate} show={show} onRefresh={refreshHardening} replaying={loadingKey} liveEnabled={!demoMode} /> : <p className="muted">Loading…</p>}
                 </div>
               </ModeContext.Provider>
               <ModeContext.Provider value={slot("results")}>
@@ -250,7 +255,7 @@ export function App() {
           {replay && <SummaryStrip current={replay} />}
           <section className="evidence-section" id="evidence" aria-label="Detailed evidence">
             <div className="evidence-head">
-              <h2>Evidence · {TABS.find((t) => t.key === tab)!.label}</h2>
+              <h2>Evidence · {tabLabel(tab)}</h2>
               <span className="muted small">Recorded measurements, provenance and reproduce commands</span>
             </div>
             <div className="evidence-body" ref={setDetails} />

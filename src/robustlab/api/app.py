@@ -54,6 +54,7 @@ class ServerSettings:
     job_starts_per_client: int = 12  # expensive job starts per client per 10 minutes
     job_starts_total: int = 60  # all clients, per 10 minutes
     replay_queue: int = 8  # replays waiting for the replay worker before 503
+    demo_mode: bool = False  # single scenarios and replays on small public instances
 
     @classmethod
     def from_env(cls) -> ServerSettings:
@@ -72,6 +73,7 @@ class ServerSettings:
             job_starts_per_client=int(os.environ.get("ROBUSTLAB_JOB_STARTS_PER_CLIENT", "12")),
             job_starts_total=int(os.environ.get("ROBUSTLAB_JOB_STARTS_TOTAL", "60")),
             replay_queue=int(os.environ.get("ROBUSTLAB_REPLAY_QUEUE", "8")),
+            demo_mode=os.environ.get("ROBUSTLAB_DEMO_MODE", "0") == "1",
         )
 
 
@@ -182,6 +184,10 @@ def create_app(settings: ServerSettings | None = None, compiler=None) -> FastAPI
         if wait_s is not None:
             raise HTTPException(429, f"too many runs started; try again in {wait_s:.0f} s",
                                 headers={"Retry-After": str(max(1, round(wait_s)))})  # fmt: skip
+
+    def require_live_batch() -> None:
+        if settings.demo_mode:
+            raise HTTPException(403, "The public demo runs single scenarios and replays.")
 
     @app.exception_handler(ReplayQueueFull)
     async def replay_queue_full(_request: Request, exc: ReplayQueueFull):
@@ -315,6 +321,7 @@ def create_app(settings: ServerSettings | None = None, compiler=None) -> FastAPI
 
     @app.post("/api/presets/live-stress/runs", status_code=202)
     async def start_live_run(request: Request, body: LiveRunRequest | None = None):
+        require_live_batch()
         allow_start(request)
         body = body or LiveRunRequest()
         try:
@@ -406,6 +413,7 @@ def create_app(settings: ServerSettings | None = None, compiler=None) -> FastAPI
 
     @app.post("/api/discovery/runs", status_code=202)
     async def start_discovery(body: DiscoveryRequest, request: Request):
+        require_live_batch()
         allow_start(request)
         from robustlab.search.engine import SearchConfigError
 
@@ -508,7 +516,7 @@ def create_app(settings: ServerSettings | None = None, compiler=None) -> FastAPI
 
     @app.get("/api/scenarios/config")
     async def scenarios_config():
-        return scenarios.config()
+        return {**scenarios.config(), "demo_mode": settings.demo_mode}
 
     @app.post("/api/scenarios/validate")
     async def scenarios_validate(body: ScenarioBody):
@@ -541,6 +549,8 @@ def create_app(settings: ServerSettings | None = None, compiler=None) -> FastAPI
 
     @app.post("/api/scenarios/runs", status_code=202)
     async def scenarios_start(body: ScenarioRunBody, request: Request):
+        if body.mode == "suite":
+            require_live_batch()
         allow_start(request)
         from robustlab.api.jobs import ScenarioRunError
         from robustlab.experiments.suite import SuiteConfigError
@@ -614,6 +624,7 @@ def create_app(settings: ServerSettings | None = None, compiler=None) -> FastAPI
 
     @app.post("/api/hardening/runs", status_code=202)
     async def start_hardening(request: Request, body: HardeningRequest | None = None):
+        require_live_batch()
         allow_start(request)
         import secrets as _secrets
 

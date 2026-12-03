@@ -64,6 +64,26 @@ def test_forwarded_header_is_ignored_without_trust_proxy(tmp_path) -> None:
         _idle(c)
 
 
+def test_demo_mode_keeps_single_scenarios_and_recorded_replays(tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("ROBUSTLAB_DEMO_MODE", "1")
+    with _client(tmp_path, demo_mode=ServerSettings.from_env().demo_mode) as c:
+        config = c.get("/api/scenarios/config").json()
+        assert config["demo_mode"] is True
+        scenario = config["presets"][0]["scenario"]
+        blocked = (
+            ("/api/presets/live-stress/runs", {}),
+            ("/api/discovery/runs", {"algorithm": "cmaes", "budget": 64, "seed": 0}),
+            ("/api/hardening/runs", {}),
+            ("/api/scenarios/runs", {"scenario": scenario, "mode": "suite"}),
+        )
+        for url, body in blocked:
+            assert c.post(url, json=body).status_code == 403
+        assert c.post("/api/scenarios/runs", json={"scenario": scenario}).status_code == 202
+        replay = c.get("/api/gate/replay?candidate=cand-ea7b9dbc0bbd&episode=lt-m4-cmaes-s7")
+        assert replay.status_code == 200
+        _idle(c)
+
+
 def test_full_replay_queue_is_a_503_not_a_hang(tmp_path) -> None:
     with _client(tmp_path, replay_queue=0) as c:
         r = c.get("/api/presets/hidden-phase/replay/611")

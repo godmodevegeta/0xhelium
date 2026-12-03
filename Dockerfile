@@ -12,6 +12,7 @@ RUN npm run build
 FROM python:3.12-slim-bookworm
 COPY --from=ghcr.io/astral-sh/uv:0.7.3 /uv /uvx /bin/
 ENV UV_PYTHON_DOWNLOADS=never \
+    UV_HTTP_TIMEOUT=300 \
     UV_LINK_MODE=copy \
     UV_COMPILE_BYTECODE=1 \
     PYTHONUNBUFFERED=1
@@ -24,8 +25,13 @@ RUN uv sync --frozen --no-dev --extra server && rm -rf web/node_modules web/dist
 COPY --from=web --chown=app /src/web/dist web/dist
 RUN chown app /app && /app/.venv/bin/robustlab verify-assets && /app/.venv/bin/robustlab doctor
 
+ARG ROBUSTLAB_BUILD_REVISION
+ARG RENDER_GIT_COMMIT
+RUN revision="${ROBUSTLAB_BUILD_REVISION:-$RENDER_GIT_COMMIT}"; \
+    if [ -n "$revision" ]; then printf '%s\n' "$revision" > DEPLOYED_COMMIT; fi
+
 USER app
-# Public-deployment defaults (docs/deployment.md); override with the host's environment settings.
+# Public-deployment defaults. Render Free overrides them in deploy/render/runtime.env.
 ENV PORT=7860 \
     ROBUSTLAB_RUNS_DIR=/tmp/robustlab-runs \
     ROBUSTLAB_TRUST_PROXY=1 \

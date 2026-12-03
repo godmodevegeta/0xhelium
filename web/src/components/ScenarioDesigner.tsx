@@ -239,7 +239,7 @@ export function ScenarioDesigner({ config, onReplay, onRefresh, replaying }: Pro
           {compiled && <CompileResult result={compiled} />}
         </div>
 
-        <Advanced summary="Advanced · edit parameters, run a 16-trial suite">
+        <Advanced summary={config.demo_mode ? "Advanced · edit parameters" : "Advanced · edit parameters, run a 16-trial suite"}>
           <fieldset>
             <legend>Ground friction μ</legend>
             <div className="param-row">
@@ -302,14 +302,14 @@ export function ScenarioDesigner({ config, onReplay, onRefresh, replaying }: Pro
               <input type="text" value={doc.name} maxLength={64} onChange={(e) => update((d) => { d.name = e.target.value; })} />
             </div>
           </fieldset>
-          <fieldset>
+          {!config.demo_mode && <fieldset>
             <legend>16-trial suite (varies only the shove start)</legend>
             <div className="row wrap">
               <input className="seed" aria-label="Suite seed" placeholder="seed (blank = new)" value={seedText} onChange={(e) => setSeedText(e.target.value)} disabled={running || !valid?.runnable.suite} />
               <button onClick={() => void run("suite")} disabled={!canRun || !valid?.runnable.suite}>Run {config.suite_defaults.trials}-trial suite</button>
             </div>
             {valid && !valid.runnable.suite && <span className="muted small">Unavailable: {valid.runnable.suite_reason}.</span>}
-          </fieldset>
+          </fieldset>}
         </Advanced>
         <EvidenceLink />
       </div>
@@ -319,7 +319,7 @@ export function ScenarioDesigner({ config, onReplay, onRefresh, replaying }: Pro
         )}
         <Evidence title="Validated preview" summary="server validation and compiled-model facts" open={!status?.result}>
           <PreviewCard data={current} validating={validating} nominalMu={config.nominal_mu} />
-          <p className="muted small">Single: {config.semantics.single}. Suite: {config.semantics.suite}.</p>
+          <p className="muted small">{config.semantics.single}.{!config.demo_mode && ` Suite: ${config.semantics.suite}.`}</p>
         </Evidence>
 
         {config.runs.length > 0 && (
