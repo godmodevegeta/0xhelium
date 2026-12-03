@@ -1,6 +1,6 @@
 // Shared workspace plumbing. Every mode renders its compact controls in the hero's left column and
 // its detailed reports into the evidence section through <Details>, so a mode keeps one component
-// (and one state) while the 3D stage stays shared and mounted.
+// (and one state) across section visits. The active 3D player has a separate lifetime.
 import { createContext, useContext, useEffect, type ReactNode } from "react";
 import { BASELINE_VERSION, controllerShort, type ControllersInfo } from "../api";
 import { createPortal } from "react-dom";

@@ -8,7 +8,7 @@ Per viewport (1440x900, 1280x800, 1024x768, 390x844) and per mode:
 - no two visible interactive elements in the hero overlap; adjacent buttons on a row are
   >= 8 px apart; primary buttons >= 40 px high; the play button >= 44x44; form fields are labelled;
 - non-chip buttons do not clip their text.
-Then (1440x900): one persistent canvas and an unchanged replay across all five modes; camera
+Then (1440x900): fresh playback when changing sections and protection from stale requests; camera
 orbit, reset view and fullscreen; keyboard focus ring; the Design, Stress, Discover and Harden
 flows end to end, including the "previous replay" state while jobs run; an error state; and,
 with --nokey-base, the no-OpenRouter fallback. Writes screenshots and ui-checks.json to --out.
@@ -217,6 +217,68 @@ def nav(label: str) -> str:
     return button(label, "document.querySelector('nav.nav')")
 
 
+async def check_section_replays(page: Page, base: str) -> None:
+    ready = "!document.querySelector('.stage-overlay') && Boolean(document.querySelector('.transport .play'))"
+    hardening = "Harden controller|Hardening example"
+    hardening_nav = f"[...document.querySelectorAll('nav.nav button')].find(e => /{hardening}/.test(e.textContent))"
+    replay = await page.call(
+        "Page.addScriptToEvaluateOnNewDocument",
+        source="""(() => {
+          const original = window.fetch.bind(window);
+          window.fetch = (input, init) => {
+            const result = original(input, init);
+            if (typeof input === 'string' && input.startsWith('/api/hardening/runs/preset-v1/replay') && !window.releaseHardening) {
+              return new Promise((resolve) => { window.releaseHardening = () => resolve(result); });
+            }
+            return result;
+          };
+        })();""",
+    )
+    try:
+        await page.call("Page.navigate", url=base + "/?tab=design")
+        await page.until(f"Boolean({button('Run scenario')})")
+        assert await page.eval("!document.querySelector('.transport .play')"), (
+            "Design is playing a replay before a scenario has run"
+        )
+        await page.click(hardening_nav)
+        await page.until("Boolean(window.releaseHardening)")
+        await page.click(nav("Results"))
+        await page.until(f"{TITLE}.startsWith('Gate') && {ready}")
+        await page.eval(
+            "window.releaseHardening(); document.querySelector('canvas').dataset.mark = 'results'"
+        )
+        await asyncio.sleep(0.7)
+        assert await page.eval(f"{TITLE}.startsWith('Gate') && {ready}")
+        await page.click(hardening_nav)
+        await page.until(f"{TITLE}.startsWith('Hardening') && {ready}")
+        assert await page.eval("!document.querySelector('[data-mark=results]')")
+        assert await page.eval(
+            "document.querySelector('.transport .play').getAttribute('aria-label') === 'Pause'"
+        )
+    finally:
+        await page.call("Page.removeScriptToEvaluateOnNewDocument", identifier=replay["identifier"])
+
+    await page.call("Page.navigate", url=base + "/?tab=results&frame=30")
+    await page.until(f"{TITLE}.startsWith('Gate') && {ready}")
+    assert await page.eval(
+        "document.querySelector('.transport .play').getAttribute('aria-label') === 'Play'"
+    )
+    assert await page.eval("document.querySelector('[aria-label=\"Scrub replay\"]').value === '30'")
+    await page.eval(
+        "(() => { const s = document.querySelector('[aria-label=\"Scrub replay\"]'); "
+        "const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set; "
+        "set.call(s, String(Number(s.max) - 2)); s.dispatchEvent(new Event('input', {bubbles: true})); })()"
+    )
+    await page.until(
+        "(() => { const s = document.querySelector('[aria-label=\"Scrub replay\"]'); return Number(s.value) === Number(s.max) - 2; })()"
+    )
+    await page.click("document.querySelector('.transport .play')")
+    await page.until("Number(document.querySelector('[aria-label=\"Scrub replay\"]').value) < 30")
+    assert await page.eval(
+        "document.querySelector('.transport .play').getAttribute('aria-label') === 'Pause'"
+    )
+
+
 async def check_validation_recovery(page: Page, base: str) -> None:
     inject = await page.call(
         "Page.addScriptToEvaluateOnNewDocument",
@@ -255,7 +317,7 @@ async def check_validation_recovery(page: Page, base: str) -> None:
         await page.call("Page.removeScriptToEvaluateOnNewDocument", identifier=inject["identifier"])
 
 
-def judge(g: dict, width: int, height: int) -> dict:
+def judge(g: dict, width: int, height: int, has_replay: bool) -> dict:
     desktop = width >= 1024
     inside = lambda r: (
         r is not None
@@ -266,19 +328,20 @@ def judge(g: dict, width: int, height: int) -> dict:
     )
     checks = {
         "no_horizontal_overflow": g["scroll_w"] <= g["vw"],
-        "one_canvas": g["canvases"] == 1,
+        "canvas_matches_replay": g["canvases"] == int(has_replay),
         "no_overlapping_controls": not g["overlaps"],
         "button_gaps_ge_8px": not g["tight"] and not g["vgap"],
         "primary_height_ge_40": all(p["h"] >= 40 for p in g["primaries"]),
         "single_primary_action": len(g["primaries"]) == 1,
-        "play_button_ge_44": g["play"] is not None
-        and g["play"]["w"] >= 44
-        and g["play"]["h"] >= 44,
         "fields_labelled": not g["unlabeled"],
         "no_clipped_button_text": not g["clipped"],
         "controls_stay_in_column": not g["escapes"],
         "columns_do_not_overlap": not g["colsOverlap"],
     }
+    if has_replay:
+        checks["play_button_ge_44"] = bool(
+            g["play"] and g["play"]["w"] >= 44 and g["play"]["h"] >= 44
+        )
     if desktop:
         checks["canvas_above_fold"] = inside(g["canvas"])
         checks["transport_above_fold"] = inside(g["transport"])
@@ -316,15 +379,17 @@ async def run(base: str, nokey: str | None, out: Path) -> dict:
                 if width == 1440:
                     await asyncio.sleep(0.5)
                     await page.shot(out / "state-loading-1440x900.png")
-                await page.until("document.querySelector('.transport .play') !== null", 60)
-                await page.until("!document.querySelector('.stage-overlay')", 60)
+                await page.until(f"Boolean({button('Run scenario')})", 60)
                 for key, label in MODES:
                     await page.click(nav(label))
+                    has_replay = key in {"harden", "results"}
+                    if has_replay:
+                        await page.until("Boolean(document.querySelector('.transport .play'))", 60)
                     await asyncio.sleep(1.2)
                     await page.eval("window.scrollTo(0, 0)")
                     await asyncio.sleep(0.3)
                     g = await page.eval(GEOMETRY)
-                    checks = judge(g, width, height)
+                    checks = judge(g, width, height, has_replay)
                     results["layouts"][f"{key}-{width}x{height}"] = {
                         "checks": checks,
                         "geometry": {
@@ -345,9 +410,11 @@ async def run(base: str, nokey: str | None, out: Path) -> dict:
                     }
                     await page.shot(out / f"{key}-{width}x{height}.png")
 
-            # ---------------------------------------------------------- persistence, camera, keyboard
+            # ---------------------------------------------------------- section changes, camera, keyboard
             await page.size(1440, 900)
-            await page.call("Page.navigate", url=base + "/")
+            await check_section_replays(page, base)
+            results["flows"]["fresh_section_replay"] = True
+            await page.call("Page.navigate", url=base + "/?tab=results")
             await page.until(
                 "!document.querySelector('.stage-overlay') && !!document.querySelector('.transport .play')",
                 60,
@@ -362,18 +429,6 @@ async def run(base: str, nokey: str | None, out: Path) -> dict:
                 )
             results["flows"]["keyboard_focus"] = focus
             await page.shot(out / "state-keyboard-focus-1440x900.png")
-            await page.eval("document.querySelector('canvas').dataset.mark = 'persist'")
-            title0 = await page.eval(TITLE)
-            kept = {}
-            for key, label in MODES:
-                await page.click(nav(label))
-                await asyncio.sleep(0.6)
-                kept[key] = await page.eval(
-                    f"document.querySelectorAll('canvas').length === 1 && document.querySelector('canvas').dataset.mark === 'persist' && {TITLE} === {json.dumps(title0)}"
-                )
-            results["flows"]["mode_switch_keeps_viewer_and_replay"] = kept
-            await page.click(nav("Design scenario"))
-            await asyncio.sleep(0.5)
             # pause, then orbit: the canvas image must change; reset view must change it again
             if await page.eval(
                 "document.querySelector('.transport .play').getAttribute('aria-label') === 'Pause'"
@@ -406,6 +461,7 @@ async def run(base: str, nokey: str | None, out: Path) -> dict:
                 "fullscreen_element": fs,
             }
             # ---------------------------------------------------------- Design: run scenario
+            await page.click(nav("Design scenario"))
             await page.click(button("icy-heavy-shove"))
             await asyncio.sleep(1.0)
             await page.until(f"!{button('Run scenario')}.disabled", 20)
@@ -612,7 +668,7 @@ async def run(base: str, nokey: str | None, out: Path) -> dict:
                     )
                 )
             if ls_:
-                cases.append((f"?tab=live&run={ls_[-1]}", "Sample", "Stress test"))
+                cases.append((f"?tab=live&run={ls_[-1]}", "Stress test", "Stress test"))
             for query, prefix, tab in cases:
                 await page.call("Page.navigate", url=base + "/" + query)
                 try:
@@ -632,7 +688,7 @@ async def run(base: str, nokey: str | None, out: Path) -> dict:
             scans = {}
             for width, height in ((1440, 900), (390, 844)):
                 await page.size(width, height)
-                for name, query, prefix in (("sample", "?tab=results", "Sample"),
+                for name, query, prefix in (("sweep", "?tab=results&replay=611", "Recorded sweep"),
                                             ("harden", "?tab=harden&hreplay=preset-v1:m4-cmaes-s0:baseline", "Hardening"),
                                             ("harden-matched", "?tab=harden&hreplay=preset-v1:m2-100N-500:matched", "Hardening"),
                                             ("gate", "?tab=results&greplay=cand-ea7b9dbc0bbd:lt-m4-cmaes-s7:baseline", "Gate")):  # fmt: skip
@@ -656,17 +712,14 @@ async def run(base: str, nokey: str | None, out: Path) -> dict:
             # ---------------------------------------------------------- no OpenRouter key
             if nokey:
                 await page.call("Page.navigate", url=nokey + "/")
-                await page.until(
-                    "!document.querySelector('.stage-overlay') && !!document.querySelector('.transport .play')",
-                    60,
-                )
+                await page.until(f"Boolean({button('Run scenario')})", 60)
                 await asyncio.sleep(1.0)
                 results["flows"]["no_key"] = await page.eval(
                     "({prompt_disabled: document.getElementById('scenario-prompt').disabled, placeholder: document.getElementById('scenario-prompt').placeholder, compile_disabled: "
                     + button("Compile", "document")
                     + " === undefined, run_enabled: !"
                     + button("Run scenario")
-                    + "?.disabled, sample: document.querySelector('.stage-head .badge')?.textContent})"
+                    + "?.disabled})"
                 )
                 await page.shot(out / "state-no-key-1440x900.png")
     finally:
@@ -689,9 +742,6 @@ def main() -> int:
         f"{k}.{c}" for k, v in results["layouts"].items() for c, ok in v["checks"].items() if not ok
     ]
     flows = results["flows"]
-    failed += [
-        f"persist.{m}" for m, ok in flows["mode_switch_keeps_viewer_and_replay"].items() if not ok
-    ]
     failed += [f"camera.{k}" for k, v in flows["camera"].items() if not v]
     failed += [f"deep_link {q}" for q, ok in flows["deep_links"].items() if not ok]
     failed += [

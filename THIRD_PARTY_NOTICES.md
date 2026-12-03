@@ -110,6 +110,7 @@ the server sends to browsers:
 | --- | --- | --- | --- |
 | `react`, `react-dom` | 18.3.1 | MIT | bundled |
 | `three` | 0.187.0 | MIT | bundled (3D replay) |
+| `@mujoco/mujoco` | 3.15.0 | Apache-2.0 | bundled (Playground WebAssembly runtime) |
 | `vite`, `@vitejs/plugin-react` | 6.4.6, 4.7.0 | MIT | build only |
 | `typescript` | 5.6.3 | Apache-2.0 | build only |
 | `@types/react`, `@types/react-dom`, `@types/three` | 18.3.31, 18.3.7, 0.187.0 | MIT | build only |

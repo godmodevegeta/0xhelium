@@ -30,6 +30,7 @@ interface Props {
 }
 
 type Ghost = "baseline" | "matched";
+export const HARDENING_SAMPLE_EPISODE = "m2-100N-500";
 interface Current {
   key: string;
   record: CandidateRecord;
@@ -65,7 +66,7 @@ export function Hardening({ info, gate, show, onRefresh, replaying, liveEnabled 
   const [seedText, setSeedText] = useState("");
   const [status, setStatus] = useState<HardeningStatus | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [episode, setEpisode] = useState<string>("m2-100N-500");
+  const [episode, setEpisode] = useState<string>(HARDENING_SAMPLE_EPISODE);
   const [ghost, setGhost] = useState<Ghost>("baseline");
   const timer = useRef<number | null>(null);
   const autoReplay = useRef<string | null>(null);
@@ -111,13 +112,12 @@ export function Hardening({ info, gate, show, onRefresh, replaying, liveEnabled 
   useEffect(() => {
     // Deep links: ?tab=hardening&hrun=<id> opens a run; &hreplay=<key>:<episode>:<baseline|matched>.
     const params = new URLSearchParams(window.location.search);
-    const runId = params.get("hrun");
-    if (runId && /^hd-\d{8}T\d{6}Z-\d{1,20}$/.test(runId)) poll(runId);
     const hr = params.get("hreplay")?.match(/^((?:hd-\d{8}T\d{6}Z-\d{1,20})|preset-v1):([A-Za-z0-9._-]{1,64}):(baseline|matched)$/);
-    if (hr && hr[1] === "preset-v1" && info.preset) {
+    const runId = params.get("hrun") ?? hr?.[1];
+    if (runId && /^hd-\d{8}T\d{6}Z-\d{1,20}$/.test(runId)) poll(runId);
+    if (hr) {
       setEpisode(hr[2]);
       setGhost(hr[3] as Ghost);
-      void replay(hr[1], info.preset.record, hr[2], hr[3] as Ghost);
     }
     return () => { if (timer.current) window.clearTimeout(timer.current); };
     // eslint-disable-next-line react-hooks/exhaustive-deps

@@ -1,6 +1,7 @@
 # Public demo on Render Free
 
-The demo serves single scenarios, 3D replays, recorded Results, and a recorded hardening example from one CPU web service.
+The demo serves single scenarios, 3D replays, recorded Results, a recorded hardening example, and the Go1 Playground from one CPU web service.
+The Playground downloads its model and controller assets on first use and runs its live simulation in the visitor's browser.
 The demo profile disables live stress suites, discovery, and optimization so small instances remain available for visitors' scenarios and replays.
 
 Create a Free Docker web service from the release branch with the root `Dockerfile` and health check `/api/health`.

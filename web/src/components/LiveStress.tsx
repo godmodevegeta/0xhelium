@@ -46,7 +46,10 @@ export function LiveStress({ data, onReplay, onRefresh, replaying }: Props) {
 
   useEffect(() => {
     const runId = new URLSearchParams(window.location.search).get("run"); // deep link to a run
-    if (runId && /^ls-\d{8}T\d{6}Z-\d{1,20}$/.test(runId)) poll(runId);
+    if (runId && /^ls-\d{8}T\d{6}Z-\d{1,20}$/.test(runId)) {
+      autoReplay.current = runId;
+      poll(runId);
+    }
     return () => { if (timer.current) window.clearTimeout(timer.current); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);

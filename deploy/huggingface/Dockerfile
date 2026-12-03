@@ -12,6 +12,9 @@ RUN git clone --filter=blob:none https://github.com/godmodevegeta/0xhelium.git /
 
 FROM node:22-bookworm-slim AS web
 COPY --from=source /src/web /src/web
+COPY --from=source /src/assets/go1 /src/assets/go1
+COPY --from=source /src/policies /src/policies
+COPY --from=source /src/presets/m6-candidates-v1 /src/presets/m6-candidates-v1
 WORKDIR /src/web
 RUN npm ci --no-audit --no-fund && npm run build
 

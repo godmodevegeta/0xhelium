@@ -141,15 +141,14 @@ evaluated), the optimizer settings and seed, rollout counts, timings, the stop r
 vs candidate measurements per episode. Options: `--generations`, `--popsize`, `--max-rollouts`,
 `--wall-clock`, `--workers` (default: CPU count minus 2, at most 8), `--focus`.
 
-The web app (dark theme since M6.1) has five modes: **Design scenario**, **Stress test**,
-**Discover failure**, **Harden controller** and **Results**. Each shows its compact controls and
-one primary action on the left, and the shared 3D replay on the right. The replay shows in-scene
-robot labels, a HUD (shove, friction, payload) with the source of the replay, and a transport with
-the shove interval and fall markers. Detailed evidence is in expandable sections below. The app
-opens on a labelled sample replay. The **Harden controller** mode runs the same job, shows CPU
-optimization progress, and replays the frozen baseline and the candidate on identical shoves.
+The web app includes **Design scenario**, **Stress test**, **Discover failure**, **Harden controller**, **Results**, and **Playground**.
+Each experiment has its own 3D player with robot labels, simulation settings, a playback timeline, and fall markers.
+Opening a section starts its player fresh, and replays loop when playing.
+The **Harden controller** mode shows CPU optimization progress and compares the frozen baseline and candidate under identical shoves.
+The **Playground** runs MuJoCo in the browser and lets visitors walk or shove the Go1 using the frozen v0 policy or promoted v1 reflex.
 `uv run python scripts/ui_checks.py` checks the layout and the main flows against a running server
 at 1440×900, 1280×800, 1024×768 and 390×844 (add `--nokey-base` for the no-OpenRouter fallback).
+`uv run python scripts/playground_checks.py` checks the Playground at desktop and mobile widths.
 
 M7 regression gate: `examples/m7/gate-v1.json` was committed before evaluation. It pins the five
 M6 candidates, the suites (10 locked attacks, 13 nominal walks, a 1280-episode regression gauntlet,

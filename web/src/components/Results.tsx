@@ -1,7 +1,7 @@
 // Results: the recorded evidence of M2–M7 in one place (precomputed presets plus recent server
 // runs), each with a replay into the shared stage. Replaces the M3–M6 "Hidden Phase" tab; the
 // recorded sweep view lives here.
-import { useEffect, useRef, useState } from "react";
+import { useState } from "react";
 import {
   COLORS,
   fmt,
@@ -57,16 +57,6 @@ export function Results({ hidden, live, discovery, designer, hardening, gate, on
   const gateText = gate ? gateHeadline(gate) : null;
   const firstRecovered = primary?.G2_holdout.recovered[0];
   const presetGate = preset?.gate_status;
-  const linked = useRef(false);
-  useEffect(() => {
-    // Deep link: ?tab=results&greplay=<candidate>:<episode>:<baseline|matched>
-    if (linked.current || !gate?.available) return;
-    linked.current = true;
-    const m = new URLSearchParams(window.location.search).get("greplay")?.match(/^(cand-[0-9a-f]{12}):([A-Za-z0-9._-]{1,64}):(baseline|matched)$/);
-    if (m) void replayGate(m[1], m[2], m[3] as "baseline" | "matched");
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [gate]);
-
   return (
     <>
       <div className="mode">

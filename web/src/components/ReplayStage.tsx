@@ -1,9 +1,5 @@
-// The persistent 3D stage: Three.js playback of recorded MuJoCo poses. No physics runs here; every
-// frame is a pose the server computed with mj_kinematics from a recorded qpos row.
-//
-// One renderer, scene and camera live as long as the robot model; a new replay only swaps the two
-// robot mesh groups, so mode switches never remount the stage or refetch meshes, and the camera
-// offset and playback speed carry over between replays.
+// Three.js playback of recorded MuJoCo poses. A stage belongs to one visit to a section.
+// Within that visit, a new replay swaps the two robot groups and keeps the viewer controls.
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
@@ -15,6 +11,7 @@ interface Current {
   data: Replay;
   title: string;
   sample: boolean;
+  startFrame: number | null;
 }
 
 interface Props {
@@ -22,6 +19,7 @@ interface Props {
   current: Current | null;
   busy: string | null; // a replay is loading or a job is running: the shown replay is the previous one
   error: string | null;
+  emptyMessage: string;
 }
 
 interface Robot {
@@ -55,7 +53,6 @@ const EVENT_LABEL: Record<string, string> = {
   nonfinite_state: "non-finite state",
   mujoco_warning: "MuJoCo warning",
 };
-let frameParamUsed = false;
 
 function buildGeometries(model: ModelPayload): Record<string, THREE.BufferGeometry> {
   const out: Record<string, THREE.BufferGeometry> = {};
@@ -97,7 +94,7 @@ function segments(values: number[] | undefined): [number, number][] {
   return out;
 }
 
-export function ReplayStage({ model, current, busy, error }: Props) {
+export function ReplayStage({ model, current, busy, error, emptyMessage }: Props) {
   const rootRef = useRef<HTMLDivElement>(null);
   const mountRef = useRef<HTMLDivElement>(null);
   const mainLabelRef = useRef<HTMLDivElement>(null);
@@ -122,6 +119,7 @@ export function ReplayStage({ model, current, busy, error }: Props) {
   const playingRef = useRef(true);
   const speedRef = useRef(0.5);
   const replay = current?.data ?? null;
+  const initialFrame = current?.startFrame ?? null;
   const duration = replay ? (replay.frames - 1) / replay.fps : 0;
   const durationRef = useRef(duration);
   const geometries = useMemo(() => (model ? buildGeometries(model) : null), [model]);
@@ -132,7 +130,7 @@ export function ReplayStage({ model, current, busy, error }: Props) {
   durationRef.current = duration;
 
   // Renderer, scene, camera and loop: once per model.
-  useEffect(() => {
+  useLayoutEffect(() => {
     const mount = mountRef.current;
     if (!mount || !geometries) return;
     const renderer = new THREE.WebGLRenderer({ antialias: true });
@@ -317,7 +315,13 @@ export function ReplayStage({ model, current, busy, error }: Props) {
       placeRef.current = null;
       observer.disconnect();
       controls.dispose();
+      ground.geometry.dispose();
+      ground.material.dispose();
+      grid.dispose();
+      arrow.dispose();
+      Object.values(geometries).forEach((geometry) => geometry.dispose());
       renderer.dispose();
+      renderer.forceContextLoss();
       Object.values(materials).forEach((m) => m.dispose());
       renderer.domElement.remove();
       engineRef.current = null;
@@ -331,7 +335,7 @@ export function ReplayStage({ model, current, busy, error }: Props) {
   });
 
   // Robots, floor cue and shove arrow: per replay.
-  useEffect(() => {
+  useLayoutEffect(() => {
     const engine = engineRef.current;
     if (!engine || !replay || !model) return;
     const { scene, materials, arrow } = engine;
@@ -373,13 +377,12 @@ export function ReplayStage({ model, current, busy, error }: Props) {
       floorRef.current = floor;
     }
     engine.retarget();
-    const requested = frameParamUsed ? 0 : Number(new URLSearchParams(window.location.search).get("frame"));
-    frameParamUsed = true;
-    const start = Number.isInteger(requested) && requested > 0 ? Math.min(requested, replay.frames - 1) : 0;
+    const start = Math.min(initialFrame ?? 0, replay.frames - 1);
     frameRef.current = start;
     timeRef.current = start / replay.fps;
+    playingRef.current = initialFrame === null;
     setFrame(start);
-    setPlaying(start === 0);
+    setPlaying(playingRef.current);
     return () => {
       robotsRef.current.forEach((r) => scene.remove(r.group));
       robotsRef.current = [];
@@ -391,7 +394,7 @@ export function ReplayStage({ model, current, busy, error }: Props) {
         floorRef.current = null;
       }
     };
-  }, [model, replay, geometries]);
+  }, [model, replay, geometries, initialFrame]);
 
   const seek = (f: number) => {
     frameRef.current = f;
@@ -460,11 +463,12 @@ export function ReplayStage({ model, current, busy, error }: Props) {
           </>
         )}
         <div className="stage-note" title={replay?.compute?.engine}>{replay ? computeText(replay) : "Physics: native MuJoCo on the server · replayed here"}</div>
-        {(!model || !current) && (
+        {(!model || !current) && (error || busy) && (
           <div className="stage-overlay" role="status">
-            {error ? <span className="error">{error}</span> : <><span className="spinner" /> {!model ? "Loading robot meshes…" : "Loading the sample replay (re-simulated on the server)…"}</>}
+            {error ? <span className="error">{error}</span> : <><span className="spinner" /> {busy}</>}
           </div>
         )}
+        {!current && !error && !busy && <div className="stage-empty" role="status">{emptyMessage}</div>}
         {model && current && (busy || error) && (
           <div className="stage-overlay" role="status">
             {busy ? <><span className="spinner" /> {busy}</> : <span className="error">{error}</span>}
